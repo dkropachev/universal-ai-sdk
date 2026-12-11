@@ -10,10 +10,12 @@ Supported `Native` options:
 
 | Object | Fields |
 |---|---|
-| `thread` | `approvalPolicy`, `approvalsReviewer`, `sandbox`, `serviceTier` |
+| `thread` | `approvalPolicy`, `approvalsReviewer`, `sandbox`, `serviceTier`, `config` |
 | `turn` | `effort`, `summary`, `outputSchema` |
 
 For example: `Native: map[string]any{"thread": map[string]any{"sandbox": "read-only", "approvalPolicy": "untrusted"}}`. Values must satisfy the pinned native schema. Thread/turn IDs, input, model, directory, instructions, credentials and MCP configuration belong to the controller and cannot be overridden. Old `client`, `codexPathOverride`, `sandboxMode`, `skipGitRepoCheck`, dynamic-tool, resume, and SDK execution options are rejected with migration guidance. Put filesystem skills and supported native settings in the private `CODEX_HOME` or project configuration.
+
+`thread.config` accepts boolean switches for `features.shell_tool`, `features.unified_exec`, `features.js_repl`, `features.code_mode`, `features.multi_agent` and `features.multi_agent_v2`. A deterministic host can disable these model-facing tools while retaining its registered Go MCP tools. These switches come from the pinned native configuration schema; arbitrary configuration and MCP overrides are rejected. Omitted switches retain the provider defaults.
 
 Command/file-change authorization maps to `OnApproval`; allow-once returns native `accept`, denial returns `decline`. Additional permission requests receive only turn-scoped grants. Native policy may allow operations without a callback. One plain native free-text question maps to `OnInput`; choices and secret questions are rejected rather than losing semantics. MCP elicitations are declined.
 

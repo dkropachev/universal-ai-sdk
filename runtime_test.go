@@ -147,6 +147,13 @@ func TestNativeFixture(t *testing.T) {
 				os.Exit(4)
 			}
 			config := object(params["config"])
+			if os.Getenv("FIXTURE_EXPECT_RESTRICTED_TOOLS") == "1" {
+				for _, key := range []string{"features.shell_tool", "features.unified_exec", "features.js_repl", "features.code_mode", "features.multi_agent", "features.multi_agent_v2"} {
+					if string(config[key]) != "false" {
+						os.Exit(7)
+					}
+				}
+			}
 			mcp := object(config["mcp_servers.universal"])
 			_ = json.Unmarshal(mcp["url"], &endpoint)
 			if endpoint != "" && (string(mcp["default_tools_approval_mode"]) != `"approve"` || mcp["enabled_tools"] == nil) {

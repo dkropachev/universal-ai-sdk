@@ -34,8 +34,23 @@ func validateNative(c AgentConfig) error {
 	}
 	if c.Provider == Codex {
 		sections := map[string]map[string]bool{
-			"thread": {"approvalPolicy": true, "approvalsReviewer": true, "sandbox": true, "serviceTier": true},
+			"thread": {"approvalPolicy": true, "approvalsReviewer": true, "sandbox": true, "serviceTier": true, "config": true},
 			"turn":   {"effort": true, "summary": true, "outputSchema": true},
+		}
+		if v, exists := nativeObject(c.Native, "thread")["config"]; exists {
+			config, ok := v.(map[string]any)
+			if !ok {
+				return errors.New("Native.thread.config must be an object")
+			}
+			features := map[string]bool{"features.shell_tool": true, "features.unified_exec": true, "features.js_repl": true, "features.code_mode": true, "features.multi_agent": true, "features.multi_agent_v2": true}
+			for key, v := range config {
+				if !features[key] {
+					return fmt.Errorf("unsupported Native.thread.config.%s; only reviewed tool feature switches are supported", key)
+				}
+				if _, ok := v.(bool); !ok {
+					return fmt.Errorf("Native.thread.config.%s must be boolean", key)
+				}
+			}
 		}
 		for section, keys := range sections {
 			if v, exists := c.Native[section]; exists {

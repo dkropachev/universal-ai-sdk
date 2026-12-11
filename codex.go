@@ -66,10 +66,12 @@ func (n *nativeAgent) initCodex(ctx context.Context, env []string, billing Billi
 		for _, tool := range n.tools.tools() {
 			names = append(names, tool.Name)
 		}
-		params["config"] = map[string]any{"mcp_servers.universal": map[string]any{
+		config := nativeObject(params, "config")
+		config["mcp_servers.universal"] = map[string]any{
 			"url": n.tools.url, "http_headers": map[string]any{"Authorization": "Bearer " + n.tools.token},
 			"enabled_tools": names, "default_tools_approval_mode": "approve",
-		}}
+		}
+		params["config"] = config
 	}
 	var result struct {
 		Thread struct {
