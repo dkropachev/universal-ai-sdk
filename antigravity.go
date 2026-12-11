@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing BillingMode) error {
@@ -103,8 +104,12 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 	}
 	return nil
 }
-func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit func(Event)) (Response, error) {
-	var response Response
+func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit func(Event)) (response Response, err error) {
+	var answer strings.Builder
+	defer func() { response.Text = answer.String() }()
+	output := newNativeOutput(emit)
+	type operationState struct{ kind, status string }
+	operations := make(map[string]operationState)
 	// ACP returns the prompt result only after the streamed session/update frames.
 	// Keep consuming those frames while the RPC is pending.
 	type result struct {
@@ -128,12 +133,12 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit fu
 		var p struct {
 			SessionID string `json:"sessionId"`
 			Update    struct {
-				Kind    string `json:"sessionUpdate"`
-				Content struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
-				Cost *struct {
+				Kind       string          `json:"sessionUpdate"`
+				ToolCallID string          `json:"toolCallId"`
+				ToolKind   string          `json:"kind"`
+				Status     *string         `json:"status"`
+				Content    json.RawMessage `json:"content"`
+				Cost       *struct {
 					Amount   *float64 `json:"amount"`
 					Currency string   `json:"currency"`
 				} `json:"cost"`
@@ -147,8 +152,39 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit fu
 		}
 		switch p.Update.Kind {
 		case "agent_message_chunk":
-			if p.Update.Content.Type == "text" {
-				response.Text += p.Update.Content.Text
+			// Message chunks contain one block; tool-call content is an array
+			// of tool results and must stay outside this answer decoder.
+			var content struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(p.Update.Content, &content) != nil {
+				return errors.New("malformed ACP message content")
+			}
+			if content.Type == "text" {
+				answer.WriteString(content.Text)
+				if n.config.StreamOutput {
+					output.output(EventOutputDelta, "answer", 0, content.Text, "")
+				}
+			}
+		case "tool_call", "tool_call_update":
+			if n.config.StreamOutput && p.Update.ToolCallID != "" {
+				state := operations[p.Update.ToolCallID]
+				if p.Update.ToolKind != "" || state.kind == "" {
+					state.kind = acpProgressKind(p.Update.ToolKind)
+				}
+				switch {
+				case p.Update.Status != nil:
+					state.status = progressStatus(*p.Update.Status)
+				case p.Update.Kind == "tool_call":
+					state.status = "started"
+				case state.status == "":
+					state.status = "unknown"
+				}
+				// ACP updates contain only changed fields. An omitted status
+				// preserves the operation's known state, including terminal state.
+				operations[p.Update.ToolCallID] = state
+				output.progress(p.Update.ToolCallID, state.kind, state.status)
 			}
 		case "usage_update":
 			// ACP used/size are context occupancy, never billable input/output tokens.
@@ -187,9 +223,21 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit fu
 					if ended.value.StopReason != "end_turn" {
 						return response, errors.New("Antigravity prompt did not complete normally")
 					}
+					if n.config.StreamOutput {
+						output.output(EventOutputMessage, "answer", 0, answer.String(), "")
+					}
 					return response, nil
 				}
 			}
 		}
+	}
+}
+
+func acpProgressKind(kind string) string {
+	switch kind {
+	case "read", "edit", "delete", "move", "search", "execute", "fetch", "switch_mode", "other":
+		return kind
+	default:
+		return "tool"
 	}
 }

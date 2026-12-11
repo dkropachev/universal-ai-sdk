@@ -45,6 +45,9 @@ func TestNativeFixture(t *testing.T) {
 		fmt.Println(`{"loggedIn":true,"authMethod":"oauth_token"}`)
 		return
 	}
+	if expected := os.Getenv("FIXTURE_EXPECT_PARTIAL"); expected != "" && p == Claude && contains(args, "--include-partial-messages") != (expected == "1") {
+		os.Exit(9)
+	}
 	decoder := json.NewDecoder(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)
 	send := func(v any) {
@@ -110,6 +113,9 @@ func TestNativeFixture(t *testing.T) {
 			_ = json.Unmarshal(f["message"], &message)
 			turns++
 			send(map[string]any{"type": "system", "subtype": "init", "session_id": session})
+			if fixtureStream(p, message.Content, session, "", send, reply) {
+				continue
+			}
 			text := fixturePrompt(message.Content, endpoint, token, send)
 			if outputSchema != nil && message.Content == "structured-missing" {
 				// Valid JSON in ordinary text cannot substitute for a missing native
@@ -124,6 +130,9 @@ func TestNativeFixture(t *testing.T) {
 				_ = decoder.Decode(&response)
 				data, _ := json.Marshal(response)
 				text = string(data)
+			}
+			if outputSchema != nil && contains(args, "--include-partial-messages") {
+				fixtureAnswerStream(Claude, text, session, fmt.Sprintf("answer-%d", turns), send)
 			}
 			result := map[string]any{"type": "result", "subtype": "success", "session_id": session, "parent_tool_use_id": nil, "result": text, "total_cost_usd": float64(turns) * .01, "modelUsage": map[string]any{"test": map[string]any{"inputTokens": 100 * turns, "outputTokens": 20 * turns, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0}}}
 			if outputSchema != nil {
@@ -223,6 +232,9 @@ func TestNativeFixture(t *testing.T) {
 				_ = json.Unmarshal(params["prompt"], &input)
 				prompt = input[0].Text
 			}
+			if fixtureStream(p, prompt, session, turn, send, reply) {
+				continue
+			}
 			text := fixturePrompt(prompt, endpoint, token, send)
 			if prompt == "identity" {
 				text = session
@@ -257,7 +269,11 @@ func TestNativeFixture(t *testing.T) {
 					}
 				}
 				notify("thread/tokenUsage/updated", map[string]any{"threadId": session, "tokenUsage": map[string]any{"total": map[string]any{"inputTokens": 100 * turns, "cachedInputTokens": 10 * turns, "outputTokens": 20 * turns}, "last": map[string]any{"inputTokens": 1}}})
-				notify("item/completed", map[string]any{"threadId": session, "turnId": turn, "item": map[string]any{"type": "agentMessage", "text": text, "phase": "final_answer"}})
+				if outputSchema != nil && os.Getenv("FIXTURE_EXPECT_PARTIAL") == "1" {
+					fixtureAnswerStream(Codex, text, session, turn, send)
+				} else {
+					notify("item/completed", map[string]any{"threadId": session, "turnId": turn, "item": map[string]any{"type": "agentMessage", "id": "answer-" + turn, "text": text, "phase": "final_answer"}})
+				}
 				notify("turn/completed", map[string]any{"threadId": session, "turn": map[string]any{"id": turn, "status": "completed"}})
 			} else {
 				notify("session/update", map[string]any{"sessionId": session, "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": text}}})

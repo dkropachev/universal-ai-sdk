@@ -1,0 +1,25 @@
+{
+  "version": "1.5.28",
+  "protocolVersion": 1,
+  "documentation": [
+    "https://agentclientprotocol.com/protocol/v1/content",
+    "https://agentclientprotocol.com/protocol/v1/tool-calls"
+  ],
+  "text": {
+    "method": "session/update",
+    "sessionUpdate": "agent_message_chunk",
+    "fields": ["sessionId", "update.content.type=text", "update.content.text"],
+    "identity": "This reviewed 1.5.28 adapter does not consume optional messageId values; one synthetic public message per prompt"
+  },
+  "progress": {
+    "method": "session/update",
+    "sessionUpdate": ["tool_call", "tool_call_update"],
+    "identity": "update.toolCallId",
+    "optionalFields": ["kind", "status"],
+    "omittedUpdateFields": "Retain known normalized kind/status; initial missing status emits started, an update without prior status emits unknown, and explicit unrecognized status remains unknown",
+    "contentShape": "Array of tool-call content; ignored, unlike the single block in agent_message_chunk",
+    "statuses": ["pending", "in_progress", "completed", "failed"],
+    "excluded": ["title", "name", "locations", "rawInput", "rawOutput", "content", "thinking"]
+  },
+  "completion": "session/prompt stopReason=end_turn after preceding updates have been drained"
+}

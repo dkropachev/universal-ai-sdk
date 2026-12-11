@@ -185,9 +185,22 @@ func (c *connection) read(reader io.ReadCloser) {
 	scanner.Buffer(make([]byte, min(64<<10, c.maximum)), c.maximum)
 	for scanner.Scan() {
 		var f wireFrame
-		if err := json.Unmarshal(scanner.Bytes(), &f); err != nil {
+		// Claude's assistant.error is a string discriminator, while RPC errors
+		// are objects. Decode the transport envelope before interpreting error.
+		var envelope struct {
+			*wireFrame
+			Error json.RawMessage `json:"error"`
+		}
+		envelope.wireFrame = &f
+		if err := json.Unmarshal(scanner.Bytes(), &envelope); err != nil {
 			c.fail(errors.New("malformed native JSON frame"))
 			return
+		}
+		if c.rpc && len(envelope.Error) > 0 {
+			if err := json.Unmarshal(envelope.Error, &f.Error); err != nil {
+				c.fail(errors.New("malformed native RPC error"))
+				return
+			}
 		}
 		f.raw = append(json.RawMessage(nil), scanner.Bytes()...)
 		if !c.rpc {

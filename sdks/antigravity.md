@@ -1,5 +1,7 @@
 # Antigravity binding
 
+`AgentConfig.StreamOutput` exposes text `agent_message_chunk` updates as deltas for one synthetic message per task, followed by a full snapshot on successful prompt completion. For the reviewed 1.5.28 binding, this adapter consumes text chunks without native message identity. It does not consume optional `messageId` values or infer boundaries between native assistant messages. `tool_call` and `tool_call_update` expose only normalized kind/status and a host-generated operation ID; native titles, locations, raw inputs and outputs are excluded. Updates that omit kind or status retain the last known value for that operation. The final `session/prompt` result remains authoritative for task completion.
+
 The Go adapter controls unmodified **Antigravity CLI 1.5.28** (`agy acp --stdio`) using ACP 1. Checked-in initialization capabilities and CLI help live under `contracts/antigravity/1.5.28/`. Native tools, subagents, compaction and skill/plugin discovery remain native.
 
 `Instructions` uses `_meta.antigravity.systemPrompt.append` when the initializer advertises that extension. Missing prompt-append or HTTP MCP capability rejects startup. Registered Go tools use ACP HTTP MCP server descriptors with an authenticated agent-specific endpoint. One process and one new ACP session belong to each Go agent. Protocol loss or uncertain cancellation fails that instance, without reconnecting or replaying work.

@@ -91,7 +91,7 @@ func (n *nativeAgent) initCodex(ctx context.Context, env []string, billing Billi
 	}
 	return nil
 }
-func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Event)) (Response, error) {
+func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Event)) (response Response, err error) {
 	params := nativeObject(n.config.Native, "turn")
 	if n.config.OutputSchema != nil {
 		params["outputSchema"] = n.config.OutputSchema
@@ -103,7 +103,6 @@ func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Eve
 			ID string `json:"id"`
 		} `json:"turn"`
 	}
-	var response Response
 	if err := n.conn.call(ctx, "turn/start", params, &started); err != nil {
 		return response, err
 	}
@@ -111,6 +110,13 @@ func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Eve
 		return response, errors.New("Codex turn response has no identifier")
 	}
 	var last, final string
+	output := newNativeOutput(emit)
+	// Materialize partial text once on failure, not for every incoming delta.
+	defer func() {
+		if err != nil && output.latest != "" {
+			response.Text = output.text(output.latest)
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -123,10 +129,14 @@ func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Eve
 			var p struct {
 				ThreadID string `json:"threadId"`
 				TurnID   string `json:"turnId"`
+				ItemID   string `json:"itemId"`
+				Delta    string `json:"delta"`
 				Item     struct {
-					Type  string `json:"type"`
-					Text  string `json:"text"`
-					Phase string `json:"phase"`
+					ID     string `json:"id"`
+					Type   string `json:"type"`
+					Text   string `json:"text"`
+					Phase  string `json:"phase"`
+					Status string `json:"status"`
 				} `json:"item"`
 				Turn struct {
 					ID     string `json:"id"`
@@ -146,11 +156,39 @@ func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Eve
 				continue
 			}
 			switch f.Method {
+			case "item/agentMessage/delta":
+				if n.config.StreamOutput && p.ItemID != "" {
+					output.output(EventOutputDelta, p.ItemID, 0, p.Delta, "")
+				}
+			case "item/started":
+				if n.config.StreamOutput && p.Item.ID != "" {
+					if p.Item.Type == "agentMessage" {
+						output.message(p.Item.ID).phase = outputPhase(p.Item.Phase)
+					} else if kind := codexProgressKind(p.Item.Type); kind != "" {
+						output.progress(p.Item.ID, kind, "started")
+					}
+				}
+			case "item/mcpToolCall/progress":
+				if n.config.StreamOutput && p.ItemID != "" {
+					// Native progress.message is arbitrary tool text, not metadata.
+					output.progress(p.ItemID, "mcp_tool", "running")
+				}
 			case "item/completed":
 				if p.Item.Type == "agentMessage" {
 					last = p.Item.Text
 					if p.Item.Phase == "final_answer" {
 						final = last
+					}
+					if n.config.StreamOutput && p.Item.ID != "" {
+						output.output(EventOutputMessage, p.Item.ID, 0, p.Item.Text, p.Item.Phase)
+					}
+				} else if n.config.StreamOutput && p.Item.ID != "" {
+					if kind := codexProgressKind(p.Item.Type); kind != "" {
+						status := p.Item.Status
+						if status == "" {
+							status = "completed"
+						}
+						output.progress(p.Item.ID, kind, progressStatus(status))
 					}
 				}
 			case "thread/tokenUsage/updated":
@@ -160,9 +198,11 @@ func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Eve
 				if p.Turn.ID != started.Turn.ID {
 					continue
 				}
-				response.Text = final
-				if response.Text == "" {
-					response.Text = last
+				if p.Turn.Status == "completed" || response.Text == "" {
+					response.Text = final
+					if response.Text == "" {
+						response.Text = last
+					}
 				}
 				if p.Turn.Status != "completed" {
 					return response, errors.New("Codex turn failed or was interrupted; inspect native application locally")
@@ -173,6 +213,42 @@ func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Eve
 				return response, nil
 			}
 		}
+	}
+}
+
+func progressStatus(status string) string {
+	switch status {
+	case "failed":
+		return "failed"
+	case "declined":
+		return "denied"
+	case "inProgress", "in_progress":
+		return "running"
+	case "pending":
+		return "started"
+	case "completed":
+		return "completed"
+	default:
+		return "unknown"
+	}
+}
+
+func codexProgressKind(kind string) string {
+	switch kind {
+	case "commandExecution":
+		return "command"
+	case "fileChange":
+		return "file_change"
+	case "mcpToolCall":
+		return "mcp_tool"
+	case "dynamicToolCall":
+		return "tool"
+	case "webSearch":
+		return "web_search"
+	case "contextCompaction":
+		return "compaction"
+	default:
+		return ""
 	}
 }
 func codexCumulativeUsage(total json.RawMessage) json.RawMessage {

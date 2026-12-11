@@ -1,5 +1,7 @@
 # Codex binding
 
+`AgentConfig.StreamOutput` enables `item/agentMessage/delta` and completed agent-message snapshots, preserving item identity behind host-generated message IDs. Item lifecycle metadata and MCP progress become `native.progress`; free-form MCP messages, inputs and outputs are excluded. The reviewed delta/progress schemas are checked in alongside the existing app-server schemas. Completed message snapshots replace streamed blocks, and the completed turn still selects the authoritative final answer.
+
 The Go adapter controls unmodified **codex-cli 0.172.0**, using the app-server's bidirectional JSON-RPC stdio protocol. [Official app-server documentation](https://learn.chatgpt.com/docs/app-server) describes initialization, threads, turns, approvals and authentication. Reviewed generated schemas are under `contracts/codex/0.172.0/`; the manifest pins official Linux release artifacts.
 
 Installation includes the matching official `codex-code-mode-host` companion next to `codex`. Both archives are pinned by checksum and promoted together; startup verifies both executables before accepting work. The companion has no version command, so its version is bound through the pinned release artifact and verified receipt.

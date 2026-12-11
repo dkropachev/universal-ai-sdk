@@ -16,8 +16,14 @@ func (n *nativeAgent) initClaude(ctx context.Context) error {
 	}
 	return n.conn.call(ctx, "initialize", params, nil)
 }
-func (n *nativeAgent) runClaude(ctx context.Context, prompt string, emit func(Event)) (Response, error) {
-	var response Response
+func (n *nativeAgent) runClaude(ctx context.Context, prompt string, emit func(Event)) (response Response, err error) {
+	output := newClaudeOutput(emit)
+	lastAssistantError := false
+	defer func() {
+		if err != nil && response.Text == "" && output.output.latest != "" {
+			response.Text = output.output.text(output.output.latest)
+		}
+	}()
 	if err := n.conn.send(map[string]any{"type": "user", "session_id": n.conversation, "parent_tool_use_id": nil, "message": map[string]any{"role": "user", "content": prompt}}); err != nil {
 		return response, err
 	}
@@ -30,12 +36,16 @@ func (n *nativeAgent) runClaude(ctx context.Context, prompt string, emit func(Ev
 				return response, n.conn.failure()
 			}
 			var p struct {
-				Type            string                     `json:"type"`
-				Subtype         string                     `json:"subtype"`
-				SessionID       string                     `json:"session_id"`
-				Result          string                     `json:"result"`
-				Structured      json.RawMessage            `json:"structured_output"`
-				IsError         bool                       `json:"is_error"`
+				Type              string          `json:"type"`
+				Subtype           string          `json:"subtype"`
+				SessionID         string          `json:"session_id"`
+				Result            string          `json:"result"`
+				Structured        json.RawMessage `json:"structured_output"`
+				IsError           bool            `json:"is_error"`
+				AssistantError    string          `json:"error"`
+				PermissionDenials []struct {
+					AutoModeUnchecked string `json:"auto_mode_unchecked"`
+				} `json:"permission_denials"`
 				Usage           json.RawMessage            `json:"usage"`
 				Models          map[string]json.RawMessage `json:"modelUsage"`
 				Cost            *float64                   `json:"total_cost_usd"`
@@ -53,12 +63,37 @@ func (n *nativeAgent) runClaude(ctx context.Context, prompt string, emit func(Ev
 				}
 				n.conversation = p.SessionID
 			}
+			if p.ParentToolUseID == nil && p.SessionID == n.conversation && p.Type != "result" {
+				if p.Type == "assistant" {
+					lastAssistantError = p.AssistantError != ""
+				}
+				// Complete assistant blocks exist without partial streaming too.
+				// Retain genuine partial text on failure, while default delivery
+				// remains disabled by SDKRuntime's native event sink.
+				if n.config.StreamOutput || p.Type == "assistant" {
+					if err := output.consume(f.raw); err != nil {
+						return response, errors.New("malformed Claude output event")
+					}
+				}
+			}
 			if p.Type == "result" && p.ParentToolUseID == nil {
 				if p.SessionID == "" || (n.conversation != "" && p.SessionID != n.conversation) {
 					return response, errors.New("Claude result conversation mismatch")
 				}
 				n.conversation = p.SessionID
-				response.Text = p.Result
+				// SDKResultSuccess.result is diagnostic text on API failure.
+				// is_error can also flag unchecked permission denials while
+				// result still contains the genuine final assistant answer.
+				uncheckedDenial := false
+				for _, denial := range p.PermissionDenials {
+					if denial.AutoModeUnchecked != "" {
+						uncheckedDenial = true
+						break
+					}
+				}
+				if p.Subtype == "success" && (!p.IsError || (uncheckedDenial && !lastAssistantError)) {
+					response.Text = p.Result
+				}
 				if n.config.OutputSchema != nil {
 					response.Structured = p.Structured
 				}
