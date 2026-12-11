@@ -1,0 +1,24 @@
+# Codex binding
+
+The Go adapter controls unmodified **codex-cli 0.172.0**, using the app-server's bidirectional JSON-RPC stdio protocol. [Official app-server documentation](https://learn.chatgpt.com/docs/app-server) describes initialization, threads, turns, approvals and authentication. Reviewed generated schemas are under `contracts/codex/0.172.0/`; the manifest pins official Linux release artifacts.
+
+Installation includes the matching official `codex-code-mode-host` companion next to `codex`. Both archives are pinned by checksum and promoted together; startup verifies both executables before accepting work. The companion has no version command, so its version is bound through the pinned release artifact and verified receipt.
+
+Each Go agent owns one app-server connection and one new thread. `Instructions` maps to `developerInstructions`, preserving native system instructions and tools. Go tools use a private authenticated HTTP MCP server configured on the thread. Explicitly registered Go tools are authorized on this private MCP server and restricted to its registered catalog, matching Claude’s allowed-tools behavior. Native shell/file authorization still uses the configured approval policy and `OnApproval`. Native skills/plugins, subagents and compaction remain native. Follow-ups reuse the same thread; thread loss or interruption fails subsequent messages until the workflow explicitly starts another agent.
+
+Supported `Native` options:
+
+| Object | Fields |
+|---|---|
+| `thread` | `approvalPolicy`, `approvalsReviewer`, `sandbox`, `serviceTier` |
+| `turn` | `effort`, `summary`, `outputSchema` |
+
+For example: `Native: map[string]any{"thread": map[string]any{"sandbox": "read-only", "approvalPolicy": "untrusted"}}`. Values must satisfy the pinned native schema. Thread/turn IDs, input, model, directory, instructions, credentials and MCP configuration belong to the controller and cannot be overridden. Old `client`, `codexPathOverride`, `sandboxMode`, `skipGitRepoCheck`, dynamic-tool, resume, and SDK execution options are rejected with migration guidance. Put filesystem skills and supported native settings in the private `CODEX_HOME` or project configuration.
+
+Command/file-change authorization maps to `OnApproval`; allow-once returns native `accept`, denial returns `decline`. Additional permission requests receive only turn-scoped grants. Native policy may allow operations without a callback. One plain native free-text question maps to `OnInput`; choices and secret questions are rejected rather than losing semantics. MCP elicitations are declined.
+
+`thread/tokenUsage/updated.tokenUsage.total` provides the cumulative baseline. Per-message token deltas include every reported model call; `last` is not used. Cached input is disjoint from uncached input, and output already includes reasoning. Unreported model routing or tool costs remain outside the estimate.
+
+Private `CODEX_HOME` retains native credentials; app-server itself performs refresh. Login checks `account/read` with native refresh enabled before work, and `LoginHeadless` delegates `codex login --device-auth`. Explicit API billing uses environment-provided `CODEX_API_KEY`/`OPENAI_API_KEY` through native account login in separate API state. Subscription/API conflicts fail. The app-server has no auto-upgrade operation in this execution path; binaries remain pinned. See [official authentication guidance](https://learn.chatgpt.com/docs/auth).
+
+Subscription support is for users running their own workflow binaries with their own accounts. App-server authentication is not permitted for commercial or hosted services; those need the applicable supported authentication arrangement. Consult [the current auth endpoint conditions](https://learn.chatgpt.com/docs/app-server#auth-endpoints).

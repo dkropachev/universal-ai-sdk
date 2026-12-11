@@ -1,0 +1,38 @@
+name: Native binding compatibility
+on:
+  schedule:
+    - cron: '0 9 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  fixture-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: true
+      - run: go test -race ./...
+      - run: go vet ./...
+      - run: ./scripts/check-downstream.sh
+      - run: go run ./cmd/bindings -report compatibility-report.json
+      - name: Publish compatibility report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-binding-compatibility
+          path: compatibility-report.json
+      - name: Show report in job summary
+        if: always()
+        run: |
+          {
+            echo '### Native runtime compatibility (fixture coverage; live models not tested)'
+            if test -f compatibility-report.json; then
+              echo '```json'
+              cat compatibility-report.json
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

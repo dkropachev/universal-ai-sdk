@@ -1,0 +1,21 @@
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+*.tgz
+.sessions/
+.runtime/
+bin/
+spending.jsonl
+
+# Local credentials, runtime data, and release output
+.env
+.env.*
+!.env.example
+auth.json
+.credentials.json
+*.pem
+*.key
+/dist/
+/coverage.out
+/compatibility-report.json

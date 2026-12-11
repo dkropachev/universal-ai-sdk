@@ -1,0 +1,181 @@
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+)
+
+func (n *nativeAgent) codexAccount(ctx context.Context, env []string, billing BillingMode) error {
+	if err := n.conn.call(ctx, "initialize", map[string]any{"clientInfo": map[string]any{"name": "universal-ai-sdk", "version": "2"}, "capabilities": map[string]any{"experimentalApi": true}}, nil); err != nil {
+		return err
+	}
+	if err := n.conn.notify("initialized", map[string]any{}); err != nil {
+		return err
+	}
+	if billing == API {
+		key := envValue(env, "CODEX_API_KEY")
+		if key == "" {
+			key = envValue(env, "OPENAI_API_KEY")
+		}
+		if key == "" {
+			return errors.New("Codex API billing requires OPENAI_API_KEY or CODEX_API_KEY")
+		}
+		if err := n.conn.call(ctx, "account/login/start", map[string]any{"type": "apiKey", "apiKey": key}, nil); err != nil {
+			return err
+		}
+	}
+	var status struct {
+		Account *struct {
+			Type string `json:"type"`
+		} `json:"account"`
+		RequiresOpenAIAuth bool `json:"requiresOpenaiAuth"`
+	}
+	if err := n.conn.call(ctx, "account/read", map[string]any{"refreshToken": true}, &status); err != nil {
+		return err
+	}
+	if status.Account == nil {
+		return errors.New("Codex login unavailable or expired; run SDKRuntime.Login")
+	}
+	if billing == Subscription && status.Account.Type != "chatgpt" {
+		return errors.New("Codex subscription billing requires native ChatGPT login; cached API authentication conflicts")
+	}
+	if billing == API && status.Account.Type != "apiKey" {
+		return errors.New("Codex native account is not using explicitly requested API billing")
+	}
+	return nil
+}
+func (n *nativeAgent) initCodex(ctx context.Context, env []string, billing BillingMode) error {
+	if err := n.codexAccount(ctx, env, billing); err != nil {
+		return err
+	}
+	params := nativeObject(n.config.Native, "thread")
+	if n.config.Model != "" {
+		params["model"] = n.config.Model
+	}
+	if n.config.Directory != "" {
+		params["cwd"] = n.config.Directory
+	}
+	if n.config.Instructions != "" {
+		params["developerInstructions"] = n.config.Instructions
+	}
+	if len(n.tools.tools()) > 0 {
+		// Registering a Go handler authorizes its execution, as with Claude's
+		// allowedTools. Scope this to the private server and its explicit catalog.
+		var names []string
+		for _, tool := range n.tools.tools() {
+			names = append(names, tool.Name)
+		}
+		params["config"] = map[string]any{"mcp_servers.universal": map[string]any{
+			"url": n.tools.url, "http_headers": map[string]any{"Authorization": "Bearer " + n.tools.token},
+			"enabled_tools": names, "default_tools_approval_mode": "approve",
+		}}
+	}
+	var result struct {
+		Thread struct {
+			ID string `json:"id"`
+		} `json:"thread"`
+		Model string `json:"model"`
+	}
+	if err := n.conn.call(ctx, "thread/start", params, &result); err != nil {
+		return err
+	}
+	if result.Thread.ID == "" {
+		return errors.New("Codex thread response has no identifier")
+	}
+	n.conversation = result.Thread.ID
+	if result.Model != "" {
+		n.model = result.Model
+	}
+	return nil
+}
+func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Event)) (Response, error) {
+	params := nativeObject(n.config.Native, "turn")
+	params["threadId"] = n.conversation
+	params["input"] = []map[string]any{{"type": "text", "text": prompt, "text_elements": []any{}}}
+	var started struct {
+		Turn struct {
+			ID string `json:"id"`
+		} `json:"turn"`
+	}
+	var response Response
+	if err := n.conn.call(ctx, "turn/start", params, &started); err != nil {
+		return response, err
+	}
+	if started.Turn.ID == "" {
+		return response, errors.New("Codex turn response has no identifier")
+	}
+	var last, final string
+	for {
+		select {
+		case <-ctx.Done():
+			// Closing the connection terminates uncertain work. Never replay it.
+			return response, ctx.Err()
+		case f, ok := <-n.conn.events:
+			if !ok {
+				return response, n.conn.failure()
+			}
+			var p struct {
+				ThreadID string `json:"threadId"`
+				TurnID   string `json:"turnId"`
+				Item     struct {
+					Type  string `json:"type"`
+					Text  string `json:"text"`
+					Phase string `json:"phase"`
+				} `json:"item"`
+				Turn struct {
+					ID     string `json:"id"`
+					Status string `json:"status"`
+				} `json:"turn"`
+				TokenUsage struct {
+					Total json.RawMessage `json:"total"`
+				} `json:"tokenUsage"`
+			}
+			if json.Unmarshal(f.Params, &p) != nil {
+				return response, errors.New("malformed Codex notification")
+			}
+			if p.ThreadID != "" && p.ThreadID != n.conversation {
+				continue
+			}
+			if p.TurnID != "" && p.TurnID != started.Turn.ID {
+				continue
+			}
+			switch f.Method {
+			case "item/completed":
+				if p.Item.Type == "agentMessage" {
+					last = p.Item.Text
+					if p.Item.Phase == "final_answer" {
+						final = last
+					}
+				}
+			case "thread/tokenUsage/updated":
+				response.Usage = codexCumulativeUsage(p.TokenUsage.Total)
+				response.Accounting = &NativeAccounting{Provider: Codex, Model: n.model, Usage: response.Usage, Cumulative: true}
+			case "turn/completed":
+				if p.Turn.ID != started.Turn.ID {
+					continue
+				}
+				response.Text = final
+				if response.Text == "" {
+					response.Text = last
+				}
+				if p.Turn.Status != "completed" {
+					return response, errors.New("Codex turn failed or was interrupted; inspect native application locally")
+				}
+				return response, nil
+			}
+		}
+	}
+}
+func codexCumulativeUsage(total json.RawMessage) json.RawMessage {
+	values := object(total)
+	usage := map[string]any{}
+	for target, source := range map[string]string{"input_tokens": "inputTokens", "cached_input_tokens": "cachedInputTokens", "cache_write_input_tokens": "cacheWriteInputTokens", "output_tokens": "outputTokens", "reasoning_output_tokens": "reasoningOutputTokens"} {
+		usage[target] = counter(values, source)
+		if source == "cacheWriteInputTokens" && len(values[source]) == 0 {
+			usage[target] = 0
+		}
+	}
+	result, _ := json.Marshal(usage)
+	return result
+}

@@ -1,0 +1,281 @@
+package agents
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+func compileTool(tool Tool) (*jsonschema.Schema, error) {
+	c := jsonschema.NewCompiler()
+	// Schemas are self-contained: never fetch remote references during work.
+	c.UseLoader(noSchemaNetwork{})
+	data, err := json.Marshal(tool.InputSchema)
+	if err != nil {
+		return nil, err
+	}
+	schema, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	if err := c.AddResource("urn:tool", schema); err != nil {
+		return nil, err
+	}
+	return c.Compile("urn:tool")
+}
+
+type noSchemaNetwork struct{}
+
+func (noSchemaNetwork) Load(string) (any, error) {
+	return nil, errors.New("tool schemas must use local references")
+}
+func checkToolSchema(tool Tool) error { _, err := compileTool(tool); return err }
+func validateToolInput(tool Tool, input json.RawMessage) error {
+	schema, err := compileTool(tool)
+	if err != nil {
+		return err
+	}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(input))
+	if err != nil {
+		return errors.New("tool arguments must be one JSON value")
+	}
+	if err = schema.Validate(value); err != nil {
+		return errors.New("tool arguments do not match input schema")
+	}
+	return nil
+}
+
+type toolEndpoint struct {
+	server     *http.Server
+	listener   net.Listener
+	token, url string
+	config     AgentConfig
+	mu         sync.Mutex
+	active     context.Context
+	cancel     context.CancelFunc
+	emit       func(Event)
+}
+
+func openTools(config AgentConfig) (*toolEndpoint, error) {
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	e := &toolEndpoint{listener: listener, config: config, token: newID() + newID()}
+	e.url = "http://" + listener.Addr().String() + "/mcp"
+	e.server = &http.Server{Handler: e, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+	go func() { _ = e.server.Serve(listener) }()
+	return e, nil
+}
+func (e *toolEndpoint) begin(ctx context.Context, emit func(Event)) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.active, e.cancel = context.WithCancel(ctx)
+	e.emit = emit
+}
+func (e *toolEndpoint) end() {
+	e.mu.Lock()
+	if e.cancel != nil {
+		e.cancel()
+	}
+	e.active = nil
+	e.emit = nil
+	e.mu.Unlock()
+}
+func (e *toolEndpoint) close() { e.end(); _ = e.server.Close() }
+func (e *toolEndpoint) current(parent context.Context) (context.Context, context.CancelFunc, func(Event), error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.active == nil || e.active.Err() != nil {
+		return nil, nil, nil, errors.New("no active message")
+	}
+	ctx, cancel := context.WithCancel(e.active)
+	stop := context.AfterFunc(parent, cancel)
+	return ctx, func() { stop(); cancel() }, e.emit, nil
+}
+func (e *toolEndpoint) tools() []Tool {
+	tools := append([]Tool(nil), e.config.Tools...)
+	if e.config.OnInput != nil {
+		tools = append(tools, Tool{Name: "request_input", Description: "Ask the user a question and wait for an answer.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"question": map[string]any{"type": "string", "minLength": 1}}, "required": []string{"question"}, "additionalProperties": false}})
+	}
+	return tools
+}
+func (e *toolEndpoint) invoke(ctx context.Context, name string, input json.RawMessage) (value any, err error) {
+	defer func() {
+		if recover() != nil {
+			value = nil
+			err = errors.New("Go tool handler panicked")
+		}
+	}()
+	for _, tool := range e.tools() {
+		if tool.Name != name {
+			continue
+		}
+		if err = validateToolInput(tool, input); err != nil {
+			return nil, err
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if name == "request_input" && e.config.OnInput != nil {
+			var args struct {
+				Question string `json:"question"`
+			}
+			_ = json.Unmarshal(input, &args)
+			return e.config.OnInput(ctx, args.Question)
+		}
+		return tool.Execute(ctx, input)
+	}
+	return nil, fmt.Errorf("unknown registered tool %q", name)
+}
+func (e *toolEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/mcp" {
+		http.NotFound(w, r)
+		return
+	}
+	if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+e.token)) != 1 {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	// Loopback bearer authentication also binds the expected HTTP authority.
+	if r.Host != e.listener.Addr().String() || r.Header.Get("Origin") != "" {
+		http.Error(w, "invalid authority", http.StatusForbidden)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, "invalid request", 400)
+		return
+	}
+	var req wireFrame
+	if json.Unmarshal(data, &req) != nil || req.JSONRPC != "2.0" || req.Method == "" {
+		http.Error(w, "invalid JSON-RPC request", 400)
+		return
+	}
+	if len(req.ID) == 0 {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+	if !validRPCID(req.ID) {
+		http.Error(w, "invalid request identifier", http.StatusBadRequest)
+		return
+	}
+	var value any
+	var rpcErr *rpcError
+	switch req.Method {
+	case "initialize":
+		value = map[string]any{"protocolVersion": "2025-03-26", "capabilities": map[string]any{"tools": map[string]any{}}, "serverInfo": map[string]any{"name": "universal-ai-sdk", "version": "2"}}
+	case "ping":
+		value = map[string]any{}
+	case "tools/list":
+		specs := []map[string]any{}
+		for _, tool := range e.tools() {
+			specs = append(specs, map[string]any{"name": tool.Name, "description": tool.Description, "inputSchema": tool.InputSchema})
+		}
+		value = map[string]any{"tools": specs}
+	case "tools/call":
+		var call struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if json.Unmarshal(req.Params, &call) != nil || call.Name == "" {
+			rpcErr = &rpcError{Code: -32602, Message: "invalid tool call"}
+			break
+		}
+		ctx, cancel, emit, err := e.current(r.Context())
+		var output any
+		if err == nil {
+			if emit != nil {
+				emit(Event{Type: "tool.call"})
+			}
+			output, err = e.invoke(ctx, call.Name, call.Arguments)
+			if emit != nil {
+				emit(Event{Type: "tool.result"})
+			}
+			cancel()
+		}
+		text := "tool handler failed"
+		if err == nil {
+			if str, ok := output.(string); ok {
+				text = str
+			} else {
+				var b []byte
+				b, err = json.Marshal(output)
+				text = string(b)
+			}
+		}
+		if err != nil {
+			text = "tool call failed; check handler and arguments"
+		}
+		value = map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": err != nil}
+	default:
+		rpcErr = &rpcError{Code: -32601, Message: "unsupported MCP method"}
+	}
+	reply := map[string]any{"jsonrpc": "2.0", "id": req.ID, "result": value}
+	if rpcErr != nil {
+		delete(reply, "result")
+		reply["error"] = rpcErr
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(reply)
+}
+
+func (e *toolEndpoint) approval(parent context.Context, kind, tool string, details json.RawMessage) (bool, error) {
+	ctx, cancel, emit, err := e.current(parent)
+	if err != nil {
+		return false, err
+	}
+	defer cancel()
+	if emit != nil {
+		emit(Event{Type: "approval.request"})
+	}
+	if e.config.OnApproval == nil {
+		return false, nil
+	}
+	decision, err := e.config.OnApproval(ctx, ApprovalRequest{Provider: e.config.Provider, Kind: kind, Tool: tool, Details: append(json.RawMessage(nil), details...)})
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	if decision != AllowOnce && decision != Deny && err == nil {
+		return false, errors.New("invalid approval decision")
+	}
+	return decision == AllowOnce && err == nil, err
+}
+
+// Only plain, free-text questions can use OnInput faithfully. Choices and other
+// structured dialogs require a richer API and are deliberately denied.
+func plainQuestion(params json.RawMessage) (string, string, bool) {
+	var q struct {
+		Questions []struct {
+			ID       string `json:"id"`
+			Question string `json:"question"`
+			Options  []any  `json:"options"`
+			IsSecret bool   `json:"isSecret"`
+		} `json:"questions"`
+	}
+	if json.Unmarshal(params, &q) != nil || len(q.Questions) != 1 || len(q.Questions[0].Options) > 0 || q.Questions[0].IsSecret {
+		return "", "", false
+	}
+	x := q.Questions[0]
+	return x.ID, x.Question, strings.TrimSpace(x.Question) != ""
+}

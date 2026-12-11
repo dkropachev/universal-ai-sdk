@@ -1,0 +1,102 @@
+{
+  "schema": 1,
+  "bindings": {
+    "codex": {
+      "version": "0.172.0",
+      "executable": "codex",
+      "versionOutput": "codex-cli 0.172.0",
+      "protocol": "app-server JSON-RPC NDJSON",
+      "provenance": "codex app-server generate-json-schema from official rust-v0.172.0 binary",
+      "documentation": "https://learn.chatgpt.com/docs/app-server",
+      "releaseMetadata": "https://api.github.com/repos/openai/codex/releases/tags/rust-v0.172.0",
+      "capabilities": [
+        "developerInstructions",
+        "http-mcp",
+        "approvals",
+        "free-text-questions",
+        "cumulative-token-usage",
+        "native-subagents"
+      ],
+      "artifacts": {
+        "linux/amd64": {
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-x86_64-unknown-linux-musl.tar.gz",
+          "digest": "sha256:a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392",
+          "archiveEntry": "codex-x86_64-unknown-linux-musl",
+          "companions": {
+            "codex-code-mode-host": {
+              "url": "https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-code-mode-host-x86_64-unknown-linux-musl.tar.gz",
+              "digest": "sha256:20b0a4bcf332415a5997914c943d04af6c3627af0c379fdbf65400550e352bb4",
+              "archiveEntry": "codex-code-mode-host-x86_64-unknown-linux-musl"
+            }
+          }
+        },
+        "linux/arm64": {
+          "url": "https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-aarch64-unknown-linux-musl.tar.gz",
+          "digest": "sha256:0b99526c185a4425fe96a2214fb7b6a6a7f7c1471883b7afbebe97e15e83e79e",
+          "archiveEntry": "codex-aarch64-unknown-linux-musl",
+          "companions": {
+            "codex-code-mode-host": {
+              "url": "https://github.com/openai/codex/releases/download/rust-v0.172.0/codex-code-mode-host-aarch64-unknown-linux-musl.tar.gz",
+              "digest": "sha256:b6637ebaa353ea3a934d40e3751289a9a39ed81cf96fe3fa3afea11e3840dc68",
+              "archiveEntry": "codex-code-mode-host-aarch64-unknown-linux-musl"
+            }
+          }
+        }
+      }
+    },
+    "claude": {
+      "version": "2.1.337",
+      "executable": "claude",
+      "versionOutput": "2.1.337 (Claude Code)",
+      "protocol": "bidirectional SDK stream-json",
+      "provenance": "official binary help and SDK initialize/control_request contract; claude_code preset = omitted systemPrompt, appended appendSystemPrompt",
+      "documentation": "https://code.claude.com/docs/en/agent-sdk/modifying-system-prompts",
+      "releaseMetadata": "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.337/manifest.json",
+      "capabilities": [
+        "claude_code-preset",
+        "http-mcp",
+        "approvals",
+        "per-model-cumulative-usage",
+        "native-subagents"
+      ],
+      "artifacts": {
+        "linux/amd64": {
+          "url": "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.337/linux-x64/claude",
+          "digest": "sha256:e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282"
+        },
+        "linux/arm64": {
+          "url": "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.337/linux-arm64/claude",
+          "digest": "sha256:1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca"
+        }
+      }
+    },
+    "antigravity": {
+      "version": "1.5.28",
+      "executable": "agy",
+      "versionOutput": "1.5.28",
+      "protocol": "ACP 1 JSON-RPC NDJSON",
+      "provenance": "contracts/antigravity/1.5.28/initialize.response.json and official binary acp help",
+      "documentation": "https://antigravity.google/docs/ide/extensions/acp/",
+      "releaseMetadata": "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/linux_amd64.json",
+      "capabilities": [
+        "advertised-systemPrompt-append",
+        "http-mcp",
+        "allow-once-permissions",
+        "context-occupancy-not-billable",
+        "native-subagents"
+      ],
+      "artifacts": {
+        "linux/amd64": {
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/linux-x64/cli_linux_x64.tar.gz",
+          "digest": "sha512:011437903a2f6ecd91e7ad84730a8601429ae143efdbd3ffe1878147674bd5d083a692d6af5324dd85bb81806d7e78deacf0b97b2cb24e5a75711699597ebc11",
+          "archiveEntry": "antigravity"
+        },
+        "linux/arm64": {
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/linux-arm/cli_linux_arm64.tar.gz",
+          "digest": "sha512:1e38c0ebd06af60180a5966bbae154679b96dd1532cb90e2ca812ca4b8f0ade8cee7d2fc81a8038424beadd3f557bfdc9b7f69db9ba9fe62806b169326f98d16",
+          "archiveEntry": "antigravity"
+        }
+      }
+    }
+  }
+}

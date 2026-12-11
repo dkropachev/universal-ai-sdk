@@ -1,0 +1,162 @@
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+)
+
+type Provider string
+
+const (
+	Claude      Provider = "claude"
+	Codex       Provider = "codex"
+	Antigravity Provider = "antigravity"
+)
+
+type BillingMode string
+
+const (
+	Subscription   BillingMode = "subscription"
+	API            BillingMode = "api"
+	UnknownBilling BillingMode = "unknown"
+)
+
+// Tool input and output must be JSON values. Handlers should honor ctx.
+type Tool struct {
+	Name        string                                                        `json:"name"`
+	Description string                                                        `json:"description"`
+	InputSchema map[string]any                                                `json:"inputSchema"`
+	Execute     func(ctx context.Context, input json.RawMessage) (any, error) `json:"-"`
+}
+
+type AgentConfig struct {
+	Provider     Provider                                                         `json:"provider"`
+	Model        string                                                           `json:"model,omitempty"`
+	Instructions string                                                           `json:"instructions,omitempty"`
+	Directory    string                                                           `json:"cwd,omitempty"`
+	Tools        []Tool                                                           `json:"tools,omitempty"`
+	OnInput      func(ctx context.Context, question string) (string, error)       `json:"-"`
+	OnApproval   func(context.Context, ApprovalRequest) (ApprovalDecision, error) `json:"-"`
+	// Native contains options for the chosen harness only. Do not put credentials
+	// in source code; prefer the runtime environment or a secret store.
+	Native  map[string]any `json:"native,omitempty"`
+	Billing BillingMode    `json:"-"`
+}
+
+// Request identifies a logical agent; native conversation state is private.
+type Request struct {
+	AgentID string
+	Agent   AgentConfig
+	Prompt  string
+}
+
+// Response may contain accounting even when Backend.Run returns an error.
+type Response struct {
+	Text       string            `json:"text"`
+	Usage      json.RawMessage   `json:"usage,omitempty"`
+	Accounting *NativeAccounting `json:"accounting,omitempty"`
+}
+
+// BackendStarter optionally initializes resources without submitting model work.
+type BackendStarter interface {
+	Start(context.Context, Request) error
+}
+
+// BackendCloser releases resources for one logical agent, preserving credentials.
+type BackendCloser interface {
+	CloseAgent(context.Context, string) error
+}
+
+type ApprovalDecision string
+
+const (
+	Deny      ApprovalDecision = "deny"
+	AllowOnce ApprovalDecision = "allow_once"
+)
+
+// ApprovalRequest describes one native authorization request. Details are
+// provider-specific and are never included in library events or ledger rows.
+type ApprovalRequest struct {
+	Provider Provider
+	Kind     string
+	Tool     string
+	Details  json.RawMessage
+}
+
+// NativeAccounting preserves usage without pretending every SDK has identical
+// counters. SDKRuntime supplies these fields; custom backends may do the same.
+type NativeAccounting struct {
+	Provider    Provider                   `json:"provider"`
+	Model       string                     `json:"model,omitempty"`
+	Usage       json.RawMessage            `json:"usage,omitempty"`
+	Models      map[string]json.RawMessage `json:"models,omitempty"`
+	ReportedUSD *float64                   `json:"reportedUsd,omitempty"`
+	Cumulative  bool                       `json:"cumulative,omitempty"`
+}
+
+// Backend implementations must honor cancellation and return partial accounting
+// when available, including when returning an error.
+type Backend interface {
+	Run(ctx context.Context, request Request, emit func(Event)) (Response, error)
+}
+
+type Event struct {
+	Type     string          `json:"type"`
+	TaskID   string          `json:"taskId,omitempty"`
+	Agent    string          `json:"agent,omitempty"`
+	Provider Provider        `json:"provider,omitempty"`
+	Data     json.RawMessage `json:"data,omitempty"`
+}
+
+type Task struct {
+	Agent  string
+	Prompt string
+}
+
+type Result struct {
+	TaskID   string   `json:"taskId"`
+	Agent    string   `json:"agent"`
+	Provider Provider `json:"provider"`
+	Text     string   `json:"text"`
+	Cost     Spending `json:"cost"`
+}
+
+type Outcome struct {
+	Result Result
+	Err    error
+}
+
+type Options struct {
+	Agents  map[string]AgentConfig
+	Backend Backend
+	// Concurrency limits simultaneous turns across all named agents. Each agent
+	// has a separate FIFO queue and private conversation. Defaults to four.
+	Concurrency int
+	Prices      PriceBook
+	Ledger      *Ledger
+	// OnEvent can run concurrently. Keep it quick and concurrency-safe.
+	OnEvent func(Event)
+}
+
+type Spending struct {
+	TaskID     string      `json:"taskId"`
+	RunID      string      `json:"runId"`
+	Agent      string      `json:"agent"`
+	Provider   Provider    `json:"provider"`
+	Billing    BillingMode `json:"billing"`
+	StartedAt  time.Time   `json:"startedAt"`
+	FinishedAt time.Time   `json:"finishedAt"`
+	Status     string      `json:"status"`
+	// EstimatedUSD is API-equivalent token/tool value at configured rates.
+	// Nil means incomplete or unavailable. KnownEstimatedUSD is a partial sum.
+	EstimatedUSD      *float64 `json:"estimatedUsd"`
+	KnownEstimatedUSD float64  `json:"knownEstimatedUsd"`
+	// ReportedUSD is the SDK's own estimate for this turn, not an invoice.
+	ReportedUSD *float64 `json:"reportedUsd"`
+	// ChargedUSD stays unknown unless supplied by an external billing system.
+	ChargedUSD   *float64         `json:"chargedUsd"`
+	Models       []ModelUsage     `json:"models"`
+	AppliedRates map[string]Rates `json:"appliedRates,omitempty"`
+	Notes        []string         `json:"notes,omitempty"`
+}

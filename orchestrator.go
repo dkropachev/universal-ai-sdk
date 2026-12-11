@@ -1,0 +1,529 @@
+package agents
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"runtime"
+	"strings"
+	"sync"
+	"time"
+)
+
+var toolName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,63}$`)
+var ErrClosed = errors.New("agent or orchestrator is closed")
+
+// Orchestrator owns configuration, wrapper-created agents and private controllers.
+// Call Close to cancel work and release all remaining controllers.
+type Orchestrator struct {
+	configs     map[string]AgentConfig
+	backend     Backend
+	limit       chan struct{}
+	prices      PriceBook
+	ledger      *Ledger
+	onEvent     func(Event)
+	runID       string
+	mu          sync.Mutex
+	closed      bool
+	controllers map[string]*controller
+	wrappers    map[string]*controller
+	starting    sync.WaitGroup
+	closeOnce   sync.Once
+	closeDone   chan struct{}
+	closeErr    error
+}
+
+// Agent owns a conversation. Keep it alive while using its task handles.
+// Explicit Close guarantees cleanup; a finalizer provides best-effort cleanup.
+type Agent struct{ c *controller }
+
+// TaskHandle is a repeatable wait for one accepted message. It does not own Agent.
+type TaskHandle struct {
+	done    chan struct{}
+	outcome Outcome
+}
+
+type message struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	stop     func() bool
+	prompt   string
+	id       string
+	accepted time.Time
+	handle   *TaskHandle
+}
+
+type controller struct {
+	team     *Orchestrator
+	name, id string
+	config   AgentConfig
+	ctx      context.Context
+	cancel   context.CancelFunc
+	mu       sync.Mutex
+	queue    []*message
+	running  *message
+	handles  []*TaskHandle
+	closed   bool
+	wake     chan struct{}
+	done     chan struct{}
+	baseline *NativeAccounting
+	ran      bool
+	closeErr error
+}
+
+func New(options Options) (*Orchestrator, error) {
+	if options.Backend == nil {
+		return nil, errors.New("a Backend is required; use SDKRuntime for official harnesses")
+	}
+	if options.Concurrency < 0 {
+		return nil, errors.New("concurrency cannot be negative")
+	}
+	if len(options.Agents) == 0 {
+		return nil, errors.New("at least one named agent is required")
+	}
+	if err := options.Prices.validate(); err != nil {
+		return nil, err
+	}
+	if options.Concurrency == 0 {
+		options.Concurrency = 4
+	}
+	if options.Ledger == nil {
+		options.Ledger = NewLedger()
+	}
+	o := &Orchestrator{configs: make(map[string]AgentConfig), backend: options.Backend,
+		limit: make(chan struct{}, options.Concurrency), prices: clone(options.Prices), ledger: options.Ledger,
+		onEvent: options.OnEvent, runID: newID(), controllers: make(map[string]*controller), wrappers: make(map[string]*controller), closeDone: make(chan struct{})}
+	for name, config := range options.Agents {
+		if strings.TrimSpace(name) == "" {
+			return nil, errors.New("agent name cannot be empty")
+		}
+		if _, err := json.Marshal(config); err != nil {
+			return nil, fmt.Errorf("agent %s: configuration must be JSON-serializable: %w", name, err)
+		}
+		if config.Provider != Claude && config.Provider != Codex && config.Provider != Antigravity {
+			return nil, fmt.Errorf("agent %s: unknown provider %q", name, config.Provider)
+		}
+		if config.Billing == "" {
+			if _, ok := options.Backend.(*SDKRuntime); ok {
+				config.Billing = Subscription
+			} else {
+				config.Billing = UnknownBilling
+			}
+		}
+		if config.Billing != API && config.Billing != Subscription && config.Billing != UnknownBilling {
+			return nil, fmt.Errorf("agent %s: invalid billing mode", name)
+		}
+		seen := make(map[string]bool)
+		for _, tool := range config.Tools {
+			if !toolName.MatchString(tool.Name) || seen[tool.Name] || tool.Execute == nil || tool.InputSchema["type"] != "object" {
+				return nil, fmt.Errorf("agent %s: invalid or duplicate tool %q", name, tool.Name)
+			}
+			if err := checkToolSchema(tool); err != nil {
+				return nil, fmt.Errorf("tool %s: %w", tool.Name, err)
+			}
+			seen[tool.Name] = true
+		}
+		if config.OnInput != nil && seen["request_input"] {
+			return nil, fmt.Errorf("agent %s: request_input is reserved when OnInput is set", name)
+		}
+		o.configs[name] = copyConfig(config)
+	}
+	return o, nil
+}
+
+func copyConfig(config AgentConfig) AgentConfig {
+	config.Native = clone(config.Native)
+	config.Tools = append([]Tool(nil), config.Tools...)
+	for i := range config.Tools {
+		config.Tools[i].InputSchema = clone(config.Tools[i].InputSchema)
+	}
+	return config
+}
+
+// Start initializes a new independent instance of a configured agent. ctx controls
+// initialization only; each Message supplies its own work context.
+func (o *Orchestrator) Start(ctx context.Context, name string) (*Agent, error) {
+	c, err := o.start(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	a := &Agent{c: c}
+	runtime.SetFinalizer(a, func(a *Agent) { a.c.shutdown() })
+	return a, nil
+}
+
+func (o *Orchestrator) start(ctx context.Context, name string) (*controller, error) {
+	config, ok := o.configs[name]
+	if !ok {
+		return nil, fmt.Errorf("unknown agent %q", name)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	o.mu.Lock()
+	if o.closed {
+		o.mu.Unlock()
+		return nil, ErrClosed
+	}
+	o.starting.Add(1)
+	life, cancel := context.WithCancel(context.Background())
+	c := &controller{team: o, config: copyConfig(config), name: name, id: newID(), ctx: life, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	o.controllers[c.id] = c
+	o.mu.Unlock()
+	defer o.starting.Done()
+	initCtx, initCancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(life, initCancel)
+	var err error
+	if b, ok := o.backend.(BackendStarter); ok {
+		err = b.Start(initCtx, Request{AgentID: c.id, Agent: copyConfig(config)})
+	}
+	if err == nil {
+		err = initCtx.Err()
+	}
+	stop()
+	initCancel()
+	o.mu.Lock()
+	closed := o.closed
+	o.mu.Unlock()
+	if err != nil || closed {
+		c.shutdown()
+		c.release()
+		if err == nil {
+			err = ErrClosed
+		}
+		return nil, err
+	}
+	go c.loop()
+	return c, nil
+}
+
+func (a *Agent) Message(ctx context.Context, prompt string) (*TaskHandle, error) {
+	defer runtime.KeepAlive(a)
+	return a.c.submit(ctx, prompt)
+}
+
+func (c *controller) submit(ctx context.Context, prompt string) (*TaskHandle, error) {
+	if strings.TrimSpace(prompt) == "" {
+		return nil, errors.New("prompt cannot be empty")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return nil, ErrClosed
+	}
+	workCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(c.ctx, cancel)
+	h := &TaskHandle{done: make(chan struct{})}
+	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, id: newID(), accepted: time.Now().UTC(), handle: h}
+	c.handles = append(c.handles, h)
+	c.queue = append(c.queue, m)
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+	return h, nil
+}
+
+func (h *TaskHandle) Wait(ctx context.Context) (Result, error) {
+	select {
+	case <-h.done:
+		return copyResult(h.outcome.Result), h.outcome.Err
+	default:
+	}
+	select {
+	case <-h.done:
+		return copyResult(h.outcome.Result), h.outcome.Err
+	case <-ctx.Done():
+		return Result{}, ctx.Err()
+	}
+}
+
+func copyResult(r Result) Result { r.Cost = clone(r.Cost); return r }
+
+// Wait takes a submission barrier. Later messages cannot extend this wait.
+func (a *Agent) Wait(ctx context.Context) error {
+	defer runtime.KeepAlive(a)
+	a.c.mu.Lock()
+	handles := append([]*TaskHandle(nil), a.c.handles...)
+	a.c.mu.Unlock()
+	var errs []error
+	for _, h := range handles {
+		select {
+		case <-h.done:
+			errs = append(errs, h.outcome.Err)
+			continue
+		default:
+		}
+		select {
+		case <-h.done:
+			errs = append(errs, h.outcome.Err)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Results returns completed outcomes in submission order, including failures.
+func (a *Agent) Results() []Outcome {
+	defer runtime.KeepAlive(a)
+	a.c.mu.Lock()
+	defer a.c.mu.Unlock()
+	var results []Outcome
+	for _, h := range a.c.handles {
+		select {
+		case <-h.done:
+			results = append(results, Outcome{Result: copyResult(h.outcome.Result), Err: h.outcome.Err})
+		default:
+		}
+	}
+	return results
+}
+
+func (a *Agent) Close() error {
+	defer runtime.KeepAlive(a)
+	a.c.shutdown()
+	<-a.c.done
+	return a.c.closeErr
+}
+
+func (c *controller) shutdown() {
+	c.mu.Lock()
+	c.closed = true
+	c.cancel()
+	if c.running != nil {
+		c.running.cancel()
+	}
+	for _, m := range c.queue {
+		m.cancel()
+	}
+	c.mu.Unlock()
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (c *controller) release() {
+	if b, ok := c.team.backend.(BackendCloser); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		c.closeErr = b.CloseAgent(ctx, c.id)
+		cancel()
+	}
+	c.cancel()
+	c.team.mu.Lock()
+	delete(c.team.controllers, c.id)
+	c.team.mu.Unlock()
+	close(c.done)
+}
+
+func (c *controller) loop() {
+	defer c.release()
+	for {
+		c.mu.Lock()
+		if len(c.queue) == 0 {
+			closed := c.closed
+			c.mu.Unlock()
+			if closed {
+				return
+			}
+			<-c.wake
+			continue
+		}
+		m := c.queue[0]
+		c.queue[0] = nil
+		c.queue = c.queue[1:]
+		c.running = m
+		c.mu.Unlock()
+		c.execute(m)
+		c.mu.Lock()
+		c.running = nil
+		c.mu.Unlock()
+	}
+}
+
+func (c *controller) execute(m *message) {
+	defer m.cancel()
+	defer m.stop()
+	emit := func(e Event) {
+		e.TaskID, e.Agent, e.Provider = m.id, c.name, c.config.Provider
+		if c.team.onEvent != nil {
+			c.team.onEvent(e)
+		}
+	}
+	emit(Event{Type: "task.queued"})
+	var response Response
+	runErr := m.ctx.Err()
+	var cost Spending
+	ran := false
+	if runErr == nil {
+		select {
+		case c.team.limit <- struct{}{}:
+			ran = true
+		case <-m.ctx.Done():
+			runErr = m.ctx.Err()
+		}
+	}
+	if ran {
+		func() {
+			defer func() { <-c.team.limit }()
+			if runErr = m.ctx.Err(); runErr != nil {
+				return
+			}
+			emit(Event{Type: "task.started"})
+			response, runErr = c.team.backend.Run(m.ctx, Request{AgentID: c.id, Agent: copyConfig(c.config), Prompt: m.prompt}, emit)
+			cost = estimate(response.Accounting, c.baseline, c.ran, c.config, c.team.prices)
+			c.baseline = clone(response.Accounting)
+			c.ran = true
+		}()
+	}
+	if !c.ran || cost.AppliedRates == nil {
+		cost = estimate(nil, nil, false, c.config, c.team.prices)
+	}
+	if m.ctx.Err() != nil {
+		runErr = errors.Join(runErr, m.ctx.Err())
+	}
+	status := "completed"
+	if runErr != nil {
+		status = "failed"
+	}
+	if m.ctx.Err() != nil {
+		status = "cancelled"
+	}
+	cost.TaskID, cost.RunID, cost.Agent, cost.Provider, cost.Billing = m.id, c.team.runID, c.name, c.config.Provider, c.config.Billing
+	cost.StartedAt, cost.FinishedAt, cost.Status = m.accepted, time.Now().UTC(), status
+	result := Result{TaskID: m.id, Agent: c.name, Provider: c.config.Provider, Text: response.Text, Cost: cost}
+	if err := c.team.ledger.Record(cost); err != nil {
+		runErr = errors.Join(runErr, fmt.Errorf("persist spending: %w", err))
+	}
+	kind := "task." + status
+	if status == "completed" && runErr != nil {
+		kind = "task.accounting_failed"
+	}
+	data, _ := json.Marshal(cost)
+	emit(Event{Type: kind, Data: data})
+	m.handle.outcome = Outcome{Result: result, Err: runErr}
+	close(m.handle.done)
+}
+
+func (o *Orchestrator) wrapper(ctx context.Context, name string) (*controller, error) {
+	o.mu.Lock()
+	c := o.wrappers[name]
+	closed := o.closed
+	o.mu.Unlock()
+	if closed {
+		return nil, ErrClosed
+	}
+	if c != nil {
+		return c, nil
+	}
+	initCtx := ctx
+	if _, ok := o.backend.(BackendStarter); !ok {
+		initCtx = context.WithoutCancel(ctx)
+	}
+	candidate, err := o.start(initCtx, name)
+	if err != nil {
+		return nil, err
+	}
+	o.mu.Lock()
+	c = o.wrappers[name]
+	if c == nil && !o.closed {
+		o.wrappers[name] = candidate
+		c = candidate
+	}
+	o.mu.Unlock()
+	if c != candidate {
+		candidate.shutdown()
+		<-candidate.done
+	}
+	if c == nil {
+		return nil, ErrClosed
+	}
+	return c, nil
+}
+
+// Run uses an orchestrator-owned agent, preserving its conversation across calls.
+func (o *Orchestrator) Run(ctx context.Context, name, prompt string) (Result, error) {
+	// Accept cancelled messages for accounting even if the wrapper is new.
+	if strings.TrimSpace(prompt) == "" {
+		return Result{}, errors.New("prompt cannot be empty")
+	}
+	c, err := o.wrapper(ctx, name)
+	if err != nil {
+		return Result{}, err
+	}
+	h, err := c.submit(ctx, prompt)
+	if err != nil {
+		return Result{}, err
+	}
+	return h.Wait(context.Background())
+}
+
+// Parallel submits in input order, then waits for every accepted message.
+func (o *Orchestrator) Parallel(ctx context.Context, tasks ...Task) []Outcome {
+	outcomes := make([]Outcome, len(tasks))
+	handles := make([]*TaskHandle, len(tasks))
+	for i, t := range tasks {
+		c, err := o.wrapper(ctx, t.Agent)
+		if err == nil {
+			handles[i], err = c.submit(ctx, t.Prompt)
+		}
+		outcomes[i].Err = err
+	}
+	for i, h := range handles {
+		if h != nil {
+			outcomes[i].Result, outcomes[i].Err = h.Wait(context.Background())
+		}
+	}
+	return outcomes
+}
+
+func (o *Orchestrator) Ledger() *Ledger { return o.ledger }
+func (o *Orchestrator) RunID() string   { return o.runID }
+func (o *Orchestrator) Close() error {
+	o.closeOnce.Do(func() {
+		o.mu.Lock()
+		o.closed = true
+		for _, c := range o.controllers {
+			c.shutdown()
+		}
+		o.mu.Unlock()
+		o.starting.Wait()
+		o.mu.Lock()
+		cs := make([]*controller, 0, len(o.controllers))
+		for _, c := range o.controllers {
+			cs = append(cs, c)
+		}
+		o.mu.Unlock()
+		for _, c := range cs {
+			<-c.done
+			o.closeErr = errors.Join(o.closeErr, c.closeErr)
+		}
+		close(o.closeDone)
+	})
+	<-o.closeDone
+	return o.closeErr
+}
+
+func newID() string {
+	var value [16]byte
+	if _, err := rand.Read(value[:]); err != nil {
+		panic(err)
+	}
+	return hex.EncodeToString(value[:])
+}
+func clone[T any](value T) T {
+	data, err := json.Marshal(value)
+	if err != nil {
+		panic(fmt.Sprintf("non-JSON configuration: %v", err))
+	}
+	var copy T
+	if err := json.Unmarshal(data, &copy); err != nil {
+		panic(err)
+	}
+	return copy
+}

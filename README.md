@@ -1,0 +1,110 @@
+# universal-ai-sdk
+
+[![CI](https://github.com/dkropachev/universal-ai-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/dkropachev/universal-ai-sdk/actions/workflows/ci.yml)
+
+A Go library for workflows that coordinate Codex, Claude Code, and Antigravity. Each agent object owns a private native conversation, a FIFO message queue, Go tools, callbacks, and accounting. Your workflow imports the module and builds its own executable.
+
+```go
+import agents "github.com/dkropachev/universal-ai-sdk"
+
+team, err := agents.New(agents.Options{
+    Backend: &agents.SDKRuntime{Directory: "/path/to/private-runtime"},
+    Concurrency: 3,
+    Agents: map[string]agents.AgentConfig{
+        "builder": {Provider: agents.Codex, Billing: agents.Subscription},
+    },
+})
+if err != nil { return err }
+defer team.Close()
+
+agent, err := team.Start(ctx, "builder") // Initializes; sends no model work.
+if err != nil { return err }
+defer agent.Close()
+
+work, err := agent.Message(ctx, "Implement the change")
+if err != nil { return err }
+followup, err := agent.Message(ctx, "Review your changes")
+if err != nil { return err }
+result, err := work.Wait(ctx)
+if err != nil { return err }
+review, err := followup.Wait(ctx)
+```
+
+`Start` creates an independent instance every time, including when names or providers match. Messages execute in submission order within an instance. All instances share the orchestrator's concurrency limit (default four). An idle object keeps its harness alive; call `Close` to cancel outstanding messages and release resources. A finalizer supplies best-effort cleanup. `team.Close()` closes remaining controllers. Task handles do not keep their public agent object alive; keep the agent while using them.
+
+A message's context controls queued and running work. A wait's context stops only that wait. Repeated `TaskHandle.Wait` calls return the same outcome. `agent.Wait(ctx)` captures a barrier over messages already accepted and returns their combined errors; later submissions do not extend it. `agent.Results()` returns completed outcomes in submission order, including failures. Every accepted message receives a distinct task ID and ledger row, including cancellations.
+
+`team.Run(ctx, name, prompt)` uses an orchestrator-owned instance for that name and waits for one message. `Parallel(ctx, tasks...)` submits in input order and returns all outcomes in input order. A failure does not cancel siblings. Explicit `Start` instances and wrapper instances have separate conversations. Initialization failure rejects the submission before any task is accepted.
+
+## Native setup and login
+
+Go 1.22+; native runtimes target Linux amd64/arm64. Live execution requires installed official binaries; Node and Python are unnecessary.
+
+```sh
+go run ./examples/setup -dir .runtime -providers codex -login codex
+# On a machine without a browser:
+go run ./examples/setup -dir .runtime -providers codex -login codex -headless
+```
+
+Or use `PrepareRuntime(dir)`, `InstallRuntime(ctx, dir, providers...)`, and `runtime.Login(ctx, provider, LoginOptions{})`. Prepare writes private metadata without downloading; Install verifies official artifact checksums and exact versions in staging before atomic promotion. Setup serializes concurrent installers and reuses verified binaries. Interrupted stages are discarded on the next setup. Unrelated directories and old adapter directories are rejected; choose a fresh directory for migration. Running agents never install or upgrade runtimes.
+
+The reviewed bindings are **Codex 0.172.0**, **Claude Code 2.1.337**, and **Antigravity CLI 1.5.28**. [The manifest](bindings/manifest.json) records download URLs, checksums, protocol provenance, and capabilities. State and credentials persist under the runtime directory across workflow runs, but new agents always start new conversations. Native keyrings may remain shared by the OS user. Directory isolation is not an OS sandbox.
+
+Login defaults to native subscription sign-in and reuses cached credentials. Codex headless login uses device authorization; Antigravity uses its URL/code flow and needs an unlocked Linux Secret Service keyring with D-Bus. Claude's pinned login has no device-auth command: automatic mode uses native interactive login, and headless automation requires explicitly provisioning `CLAUDE_CODE_OAUTH_TOKEN` from native `setup-token`. The SDK never extracts tokens, provisions secrets, or changes shell configuration.
+
+Set `AgentConfig.Billing` explicitly when choosing API billing and provide credentials through `SDKRuntime.Env` or the inherited environment. Native runtimes default to subscription access. Conflicting subscription/API settings fail before work; API state is kept separately. The library never silently switches to API billing. Provider applications manage credential storage and renewal; cached authentication can still expire. See [authentication and compatibility](sdks/compatibility.md).
+
+## Go tools and callbacks
+
+```go
+projectInfo := agents.Tool{
+    Name: "project_info",
+    Description: "Read project constraints",
+    InputSchema: map[string]any{"type": "object", "additionalProperties": false},
+    Execute: func(ctx context.Context, input json.RawMessage) (any, error) {
+        return map[string]string{"language": "Go"}, ctx.Err()
+    },
+}
+```
+
+Register tools on `AgentConfig.Tools`. Each agent gets an authenticated loopback Go MCP endpoint. Self-contained JSON Schemas validate arguments before handlers execute; external schema downloads are rejected. Handler failures become MCP tool errors. Registered tools are an explicit capability grant; native permission policy can still affect when a harness calls them.
+
+`OnInput(ctx, question)` answers the shared `request_input` tool. Native free-text questions use it when faithfully representable; structured choices, secret prompts, and arbitrary dialogs are not flattened. `OnApproval(ctx, ApprovalRequest)` separately returns `AllowOnce` or `Deny`. Unhandled approvals are denied. Native automatic permissions and hooks remain provider-specific; `AllowOnce` never saves a permanent grant.
+
+Read loops keep running while callbacks execute. Tools and callbacks should honor cancellation. Arbitrary Go callback code cannot be forcibly terminated. `Options.OnEvent` receives task lifecycle, tool lifecycle, and approval-request events; it can run concurrently. Keep it quick and concurrency-safe; do not synchronously close or wait on the same agent from a callback. Raw native auth frames, stderr, provider errors, and tool arguments are excluded from SDK diagnostics/events. Your tool outputs and final model answers can contain whatever content your workflow supplies.
+
+Common `Instructions` append developer guidance in Codex, select the coding preset plus appended instructions in Claude, and use Antigravity's advertised ACP prompt-append extension. Native loops, compaction, built-in tools and native subagents remain in their harness. Load skills through provider filesystem/plugin mechanisms. Cross-provider handoffs pass explicit text/results. A crash or uncertain interruption fails the conversation; start a new agent explicitly. Work is never replayed automatically.
+
+## Dollar accounting
+
+`Options.Prices` supplies a `PriceBook` keyed by provider and exact model ID. Prices are USD per million tokens, with optional category prices. A `"*"` row is an explicit fallback tariff; there are no built-in market prices.
+
+Each task records `estimatedUsd`, `knownEstimatedUsd`, `reportedUsd`, billing mode, disjoint token categories, applied prices, timestamps, status, and missing-data notes. Missing counters or prices leave estimates unknown. `chargedUsd` remains unknown. Subscription valuations and native estimates are **not invoices** or allocations of a subscription fee.
+
+Cumulative usage baselines stay private to the agent. Codex uses full cumulative task deltas rather than last-model-call usage. Claude retains model-specific and reported native-subagent usage. Antigravity ACP context occupancy is not billable usage: token estimates stay unknown when no billable counters exist, while cumulative reported USD can yield deltas.
+
+Every orchestrator gets an in-memory ledger. Use `OpenLedger(path)` for durable JSON lines, owned and closed by your program. Ledger write failures return alongside the model result while retaining in-memory evidence. `Ledger().Summary("")` covers all rows; `Summary("builder")` filters by name; `SummaryFor(SpendingFilter{RunID: team.RunID()})` isolates one workflow run. One process must own a ledger file; active work is not crash-recoverable.
+
+## Examples and maintenance
+
+```sh
+go run ./examples/workflow   # Mixed providers; offline simulation by default.
+go run ./examples/parallel
+go run ./examples/queued     # Owned agent with queued follow-up work.
+go test -race ./...
+go vet ./...
+./scripts/check-downstream.sh
+go run ./cmd/bindings -report compatibility-report.json
+```
+
+See [examples](examples/README.md), [Codex](sdks/codex.md), [Claude](sdks/claude.md), [Antigravity](sdks/antigravity.md), and [compatibility](sdks/compatibility.md). Install from GitHub with `go get github.com/dkropachev/universal-ai-sdk@main` and import `github.com/dkropachev/universal-ai-sdk`. Version tags provide stable module versions.
+
+Fixture tests use native Go subprocesses and require no model service. Separate live tests require explicit per-provider opt-in and prepared authentication; they consume quota and verify prompt/tool/follow-up/approval/cleanup behavior. Weekly CI publishes upstream compatibility reports as artifacts without updating bindings. A version upgrade requires reviewed contract changes and passing tests. See [binding maintenance](bindings/README.md).
+
+The former public session/resume types, session accessors, native protocol clients, and Node/Python runtime fields have been removed. Keep an owned agent object for follow-ups and use `Request.AgentID` in custom backends. Optional `BackendStarter` initializes resources; `BackendCloser.CloseAgent` releases resources by logical ID. `Backend.Run` retains its signature.
+
+## CI and releases
+
+GitHub Actions runs formatting, unit/subprocess/race tests, vet, dependency checks and downstream compilation on pushes and pull requests with Go 1.22 and the current stable Go release. Authenticated live tests remain explicit local opt-ins; CI requires no provider credentials.
+
+Pushing a version tag such as `v0.1.0` runs the same checks before creating a GitHub release with Linux amd64/arm64 workflow examples and SHA-256 checksums. These packages do not include provider binaries or credentials; use the setup example to install the pinned runtimes. Go consumers import the library at the version tag. No release is created merely by pushing to `main`.
