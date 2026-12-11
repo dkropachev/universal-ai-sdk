@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -134,7 +135,7 @@ func (d *streamDelivery) finish() error {
 }
 
 type outputBlock struct {
-	text      string
+	text      strings.Builder
 	completed bool
 }
 type outputMessage struct {
@@ -145,6 +146,7 @@ type nativeOutput struct {
 	emit       func(Event)
 	messages   map[string]*outputMessage
 	operations map[string]string
+	latest     string
 }
 
 func newNativeOutput(emit func(Event)) *nativeOutput {
@@ -160,10 +162,19 @@ func (o *nativeOutput) message(key string) *outputMessage {
 	return m
 }
 
-func (o *nativeOutput) output(kind, key string, block int, text, phase string) string {
+func outputPhase(phase string) string {
+	switch phase {
+	case "commentary", "partial_answer", "final_answer":
+		return phase
+	default:
+		return "unknown"
+	}
+}
+
+func (o *nativeOutput) output(kind, key string, block int, text, phase string) {
 	m := o.message(key)
-	if phase == "commentary" || phase == "partial_answer" || phase == "final_answer" {
-		m.phase = phase
+	if phase != "" {
+		m.phase = outputPhase(phase)
 	}
 	b := m.blocks[block]
 	if b == nil {
@@ -172,15 +183,17 @@ func (o *nativeOutput) output(kind, key string, block int, text, phase string) s
 	}
 	if kind == EventOutputDelta {
 		if b.completed {
-			return o.text(key)
+			return
 		}
-		b.text += text
+		b.text.WriteString(text)
 	} else {
-		b.text, b.completed = text, true
+		b.text.Reset()
+		b.text.WriteString(text)
+		b.completed = true
 	}
+	o.latest = key
 	data, _ := json.Marshal(OutputEvent{MessageID: m.id, BlockIndex: block, Text: text, Phase: m.phase})
 	o.emit(Event{Type: kind, Data: data})
-	return o.text(key)
 }
 
 func (o *nativeOutput) text(key string) string {
@@ -190,11 +203,16 @@ func (o *nativeOutput) text(key string) string {
 		indexes = append(indexes, i)
 	}
 	sort.Ints(indexes)
-	var text string
+	var text strings.Builder
+	size := 0
 	for _, i := range indexes {
-		text += m.blocks[i].text
+		size += m.blocks[i].text.Len()
 	}
-	return text
+	text.Grow(size)
+	for _, i := range indexes {
+		text.WriteString(m.blocks[i].text.String())
+	}
+	return text.String()
 }
 
 func (o *nativeOutput) progress(key, kind, status string) {

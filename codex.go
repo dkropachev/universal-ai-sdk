@@ -91,7 +91,7 @@ func (n *nativeAgent) initCodex(ctx context.Context, env []string, billing Billi
 	}
 	return nil
 }
-func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Event)) (Response, error) {
+func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Event)) (response Response, err error) {
 	params := nativeObject(n.config.Native, "turn")
 	if n.config.OutputSchema != nil {
 		params["outputSchema"] = n.config.OutputSchema
@@ -103,7 +103,6 @@ func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Eve
 			ID string `json:"id"`
 		} `json:"turn"`
 	}
-	var response Response
 	if err := n.conn.call(ctx, "turn/start", params, &started); err != nil {
 		return response, err
 	}
@@ -112,6 +111,12 @@ func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Eve
 	}
 	var last, final string
 	output := newNativeOutput(emit)
+	// Materialize partial text once on failure, not for every incoming delta.
+	defer func() {
+		if err != nil && output.latest != "" {
+			response.Text = output.text(output.latest)
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -153,7 +158,7 @@ func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Eve
 			switch f.Method {
 			case "item/agentMessage/delta":
 				if n.config.StreamOutput && p.ItemID != "" {
-					response.Text = output.output(EventOutputDelta, p.ItemID, 0, p.Delta, "")
+					output.output(EventOutputDelta, p.ItemID, 0, p.Delta, "")
 				}
 			case "item/started":
 				if n.config.StreamOutput && p.Item.ID != "" {
@@ -175,7 +180,7 @@ func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Eve
 						final = last
 					}
 					if n.config.StreamOutput && p.Item.ID != "" {
-						response.Text = output.output(EventOutputMessage, p.Item.ID, 0, p.Item.Text, p.Item.Phase)
+						output.output(EventOutputMessage, p.Item.ID, 0, p.Item.Text, p.Item.Phase)
 					}
 				} else if n.config.StreamOutput && p.Item.ID != "" {
 					if kind := codexProgressKind(p.Item.Type); kind != "" {
@@ -209,13 +214,6 @@ func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Eve
 			}
 		}
 	}
-}
-
-func outputPhase(phase string) string {
-	if phase == "commentary" || phase == "partial_answer" || phase == "final_answer" {
-		return phase
-	}
-	return "unknown"
 }
 
 func progressStatus(status string) string {

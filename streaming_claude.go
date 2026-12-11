@@ -24,9 +24,10 @@ type claudeContent struct {
 	IsError   bool   `json:"is_error"`
 }
 
-func (c *claudeOutput) consume(raw json.RawMessage) (string, bool, error) {
+func (c *claudeOutput) consume(raw json.RawMessage) error {
 	var f struct {
 		Type      string `json:"type"`
+		Error     string `json:"error"`
 		ToolUseID string `json:"tool_use_id"`
 		Event     struct {
 			Type    string `json:"type"`
@@ -46,13 +47,18 @@ func (c *claudeOutput) consume(raw json.RawMessage) (string, bool, error) {
 		} `json:"message"`
 	}
 	if err := json.Unmarshal(raw, &f); err != nil {
-		return "", false, err
+		return err
+	}
+	// The pinned SDK marks synthetic provider/API diagnostics with error.
+	// Their content is not a model answer, even though the frame is assistant.
+	if f.Type == "assistant" && f.Error != "" {
+		return nil
 	}
 	var content []claudeContent
 	// Replayed user messages can contain a string rather than content blocks.
 	if len(f.Message.Content) > 0 && f.Message.Content[0] == '[' {
 		if err := json.Unmarshal(f.Message.Content, &content); err != nil {
-			return "", false, err
+			return err
 		}
 	}
 	switch f.Type {
@@ -70,14 +76,13 @@ func (c *claudeOutput) consume(raw json.RawMessage) (string, bool, error) {
 			}
 		case "content_block_delta":
 			if c.message != "" && c.blocks[f.Event.Index] == "text" && f.Event.Delta.Type == "text_delta" {
-				return c.output.output(EventOutputDelta, c.message, f.Event.Index, f.Event.Delta.Text, ""), true, nil
+				c.output.output(EventOutputDelta, c.message, f.Event.Index, f.Event.Delta.Text, "")
 			}
 		}
 	case "assistant":
 		if f.Message.ID == "" {
 			break
 		}
-		updated := false
 		for i, b := range content {
 			if b.Type == "text" {
 				index := i
@@ -85,16 +90,12 @@ func (c *claudeOutput) consume(raw json.RawMessage) (string, bool, error) {
 					index = c.index
 				}
 				c.output.output(EventOutputMessage, f.Message.ID, index, b.Text, "")
-				updated = true
 			} else if b.Type == "tool_use" && b.ID != "" {
 				if c.toolKinds[b.ID] == "" {
 					c.toolKinds[b.ID] = "tool"
 					c.output.progress(b.ID, "tool", "started")
 				}
 			}
-		}
-		if updated {
-			return c.output.text(f.Message.ID), true, nil
 		}
 	case "tool_progress":
 		if f.ToolUseID != "" {
@@ -111,5 +112,5 @@ func (c *claudeOutput) consume(raw json.RawMessage) (string, bool, error) {
 			}
 		}
 	}
-	return "", false, nil
+	return nil
 }

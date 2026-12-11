@@ -131,6 +131,9 @@ func TestNativeFixture(t *testing.T) {
 				data, _ := json.Marshal(response)
 				text = string(data)
 			}
+			if outputSchema != nil && contains(args, "--include-partial-messages") {
+				fixtureAnswerStream(Claude, text, session, fmt.Sprintf("answer-%d", turns), send)
+			}
 			result := map[string]any{"type": "result", "subtype": "success", "session_id": session, "parent_tool_use_id": nil, "result": text, "total_cost_usd": float64(turns) * .01, "modelUsage": map[string]any{"test": map[string]any{"inputTokens": 100 * turns, "outputTokens": 20 * turns, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0}}}
 			if outputSchema != nil {
 				if structured := fixtureStructuredOutput(message.Content, turns); structured != nil {
@@ -266,7 +269,11 @@ func TestNativeFixture(t *testing.T) {
 					}
 				}
 				notify("thread/tokenUsage/updated", map[string]any{"threadId": session, "tokenUsage": map[string]any{"total": map[string]any{"inputTokens": 100 * turns, "cachedInputTokens": 10 * turns, "outputTokens": 20 * turns}, "last": map[string]any{"inputTokens": 1}}})
-				notify("item/completed", map[string]any{"threadId": session, "turnId": turn, "item": map[string]any{"type": "agentMessage", "text": text, "phase": "final_answer"}})
+				if outputSchema != nil && os.Getenv("FIXTURE_EXPECT_PARTIAL") == "1" {
+					fixtureAnswerStream(Codex, text, session, turn, send)
+				} else {
+					notify("item/completed", map[string]any{"threadId": session, "turnId": turn, "item": map[string]any{"type": "agentMessage", "id": "answer-" + turn, "text": text, "phase": "final_answer"}})
+				}
 				notify("turn/completed", map[string]any{"threadId": session, "turn": map[string]any{"id": turn, "status": "completed"}})
 			} else {
 				notify("session/update", map[string]any{"sessionId": session, "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": text}}})

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 )
 
 func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing BillingMode) error {
@@ -103,8 +104,9 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 	}
 	return nil
 }
-func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit func(Event)) (Response, error) {
-	var response Response
+func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit func(Event)) (response Response, err error) {
+	var answer strings.Builder
+	defer func() { response.Text = answer.String() }()
 	output := newNativeOutput(emit)
 	operationKinds := make(map[string]string)
 	// ACP returns the prompt result only after the streamed session/update frames.
@@ -153,7 +155,7 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit fu
 		switch p.Update.Kind {
 		case "agent_message_chunk":
 			if p.Update.Content.Type == "text" {
-				response.Text += p.Update.Content.Text
+				answer.WriteString(p.Update.Content.Text)
 				if n.config.StreamOutput {
 					output.output(EventOutputDelta, "answer", 0, p.Update.Content.Text, "")
 				}
@@ -209,7 +211,7 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit fu
 						return response, errors.New("Antigravity prompt did not complete normally")
 					}
 					if n.config.StreamOutput {
-						output.output(EventOutputMessage, "answer", 0, response.Text, "")
+						output.output(EventOutputMessage, "answer", 0, answer.String(), "")
 					}
 					return response, nil
 				}

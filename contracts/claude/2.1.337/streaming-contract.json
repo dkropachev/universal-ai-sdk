@@ -2,7 +2,10 @@
   "version": "2.1.337",
   "binarySha256": "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282",
   "cliFlag": "--include-partial-messages",
-  "requires": ["--print", "--output-format stream-json"],
+  "requires": [
+    "--print",
+    "--output-format stream-json"
+  ],
   "sdkWrapper": {
     "package": "@anthropic-ai/claude-agent-sdk",
     "version": "0.3.337",
@@ -10,12 +13,26 @@
     "packageSha1": "fdb96442e63e5bb18e895b9b32256e6258e2a53d",
     "option": "includePartialMessages",
     "partialMessageType": "SDKPartialAssistantMessage",
-    "wrapperFields": ["type: stream_event", "event: BetaRawMessageStreamEvent", "uuid", "session_id", "parent_tool_use_id"],
+    "wrapperFields": [
+      "type: stream_event",
+      "event: BetaRawMessageStreamEvent",
+      "uuid",
+      "session_id",
+      "parent_tool_use_id"
+    ],
     "messageIdentity": "event.message.id on message_start; assistant.message.id on snapshots",
     "textDelta": "content_block_delta with index, delta.type=text_delta and delta.text",
     "completeText": "assistant.message.content text blocks; emitted before content_block_stop",
     "toolProgress": "tool_progress.tool_use_id; metadata only, no completion guarantee",
     "toolCompletion": "user.message.content tool_result blocks with tool_use_id and optional is_error",
-    "excluded": ["thinking", "input_json_delta", "tool arguments", "tool results", "system status text", "subagent output"]
+    "excluded": [
+      "thinking",
+      "input_json_delta",
+      "tool arguments",
+      "tool results",
+      "system status text",
+      "subagent output"
+    ],
+    "syntheticErrorDiscriminator": "assistant.error: SDKAssistantMessageError; nonempty error marks provider diagnostics, excluded from model answer events"
   }
 }
