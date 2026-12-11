@@ -18,15 +18,54 @@ func fixtureStream(p Provider, prompt, session, turn string, send func(any), rep
 	if !strings.HasPrefix(prompt, "stream-") {
 		return false
 	}
-	if p == Claude && (prompt == "stream-api-error-partial" || prompt == "stream-api-error-empty") {
+	if marker := os.Getenv("FIXTURE_STREAM_RUN_COUNT"); marker != "" {
+		file, err := os.OpenFile(marker, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			os.Exit(11)
+		}
+		if _, err = file.WriteString(prompt + "\n"); err != nil {
+			os.Exit(11)
+		}
+		file.Close()
+	}
+	if p == Claude && strings.HasPrefix(prompt, "stream-api-error-") {
 		frame := func(v map[string]any) { v["session_id"] = session; v["parent_tool_use_id"] = nil; send(v) }
-		if prompt == "stream-api-error-partial" {
+		if strings.HasSuffix(prompt, "partial") {
 			frame(map[string]any{"type": "stream_event", "event": map[string]any{"type": "message_start", "message": map[string]any{"id": "safe-answer"}}})
 			frame(map[string]any{"type": "stream_event", "event": map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}}})
 			frame(map[string]any{"type": "stream_event", "event": map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": "Safe partial"}}})
+			frame(map[string]any{"type": "assistant", "message": map[string]any{"id": "safe-answer", "content": []any{map[string]any{"type": "text", "text": "Safe partial"}}}})
 		}
-		frame(map[string]any{"type": "assistant", "error": "authentication_failed", "message": map[string]any{"id": "provider-diagnostic", "content": []any{map[string]any{"type": "text", "text": "secret-auth-diagnostic"}}}})
-		frame(map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": []string{"secret-native-error"}, "total_cost_usd": 0.01})
+		if !strings.Contains(prompt, "result-only") {
+			frame(map[string]any{"type": "assistant", "error": "authentication_failed", "message": map[string]any{"id": "provider-diagnostic", "content": []any{map[string]any{"type": "text", "text": "secret-auth-diagnostic"}}}})
+		}
+		result := map[string]any{"type": "result", "subtype": "error_during_execution", "is_error": true, "errors": []string{"secret-native-error"}, "total_cost_usd": 0.01}
+		if strings.Contains(prompt, "result") {
+			result["subtype"] = "success"
+			result["result"] = "secret-result-diagnostic"
+		}
+		if strings.Contains(prompt, "unchecked") {
+			result["permission_denials"] = []any{map[string]any{"tool_name": "secret-tool", "tool_use_id": "secret-id", "tool_input": map[string]any{}, "auto_mode_unchecked": "no_verdict"}}
+		}
+		frame(result)
+		return true
+	}
+	if p == Claude && strings.HasPrefix(prompt, "stream-permission-denial") {
+		frame := func(v map[string]any) { v["session_id"] = session; v["parent_tool_use_id"] = nil; send(v) }
+		if strings.Contains(prompt, "after-error") {
+			frame(map[string]any{"type": "assistant", "error": "rate_limit", "message": map[string]any{"id": "retry-diagnostic", "content": []any{map[string]any{"type": "text", "text": "secret-retry-diagnostic"}}}})
+		}
+		text := "Genuine final answer"
+		// Also exercise a result without cached assistant text, so falling
+		// back to a block cannot hide rejection of the documented result.
+		if !strings.Contains(prompt, "result-only") {
+			fixtureAnswerStream(Claude, text, session, "genuine-answer", send)
+		}
+		denial := "no_check_in_session"
+		if strings.Contains(prompt, "no-verdict") {
+			denial = "no_verdict"
+		}
+		frame(map[string]any{"type": "result", "subtype": "success", "is_error": true, "result": text, "total_cost_usd": 0.01, "permission_denials": []any{map[string]any{"tool_name": "secret-tool-name", "tool_use_id": "secret-native-id", "tool_input": map[string]any{"value": "secret-input"}, "auto_mode_unchecked": denial}}})
 		return true
 	}
 	notify := func(method string, params any) {
@@ -101,9 +140,9 @@ func fixtureStream(p Provider, prompt, session, turn string, send func(any), rep
 	case Antigravity:
 		update := func(v map[string]any) { notify("session/update", map[string]any{"sessionId": session, "update": v}) }
 		notify("session/update", map[string]any{"sessionId": "foreign", "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "secret-foreign"}}})
-		update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "native-tool", "kind": "execute", "status": "pending", "title": "secret-title", "rawInput": "secret-input"})
-		update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "native-tool", "status": "in_progress"})
-		update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "native-tool", "status": "completed", "rawOutput": "secret-output"})
+		update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "native-tool", "kind": "execute", "status": "pending", "title": "secret-title", "rawInput": "secret-input", "content": []any{}})
+		update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "native-tool", "status": "in_progress", "content": []any{map[string]any{"type": "content", "content": map[string]any{"type": "text", "text": "secret-tool-content"}}}})
+		update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "native-tool", "status": "completed", "rawOutput": "secret-output", "content": []any{}})
 		update(map[string]any{"sessionUpdate": "usage_update", "cost": map[string]any{"currency": "USD", "amount": 0.02}})
 		delta = func(text string) {
 			update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": text}})
@@ -691,5 +730,160 @@ func BenchmarkNativeOutputDeltas(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestACPToolContentDoesNotBreakConversation(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+			var mu sync.Mutex
+			var events []Event
+			team := streamingTeam(t, Antigravity, enabled, func(e Event) { mu.Lock(); events = append(events, e); mu.Unlock() })
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			a, err := team.Start(ctx, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Close()
+			for _, prompt := range []string{"stream-ok", "identity"} {
+				h, err := a.Message(ctx, prompt)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := h.Wait(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if r.Text == "" || r.Cost.ReportedUSD == nil || *r.Cost.ReportedUSD != 0.02 {
+					t.Fatalf("tool-content result/followup: %+v", r)
+				}
+				if prompt == "stream-ok" && r.Text != "Hello!" {
+					t.Fatalf("tool text entered answer: %q", r.Text)
+				}
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			progress := 0
+			for _, e := range events {
+				if strings.Contains(string(e.Data), "secret-") {
+					t.Fatalf("tool content escaped: %s", e.Data)
+				}
+				if e.Type == EventNativeProgress {
+					progress++
+				}
+				if !enabled && (e.Type == EventNativeProgress || e.Type == EventOutputDelta || e.Type == EventOutputMessage) {
+					t.Fatal("output without opt-in")
+				}
+			}
+			if enabled && progress != 3 {
+				t.Fatalf("tool content interrupted progress: %d", progress)
+			}
+		})
+	}
+}
+
+func TestClaudeFailedSuccessResultText(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		for _, partial := range []bool{false, true} {
+			for _, variant := range []string{"result", "result-only", "result-unchecked"} {
+				name := strconv.FormatBool(enabled) + "/" + strconv.FormatBool(partial) + "/" + variant
+				t.Run(name, func(t *testing.T) {
+					marker := t.TempDir() + "/native-runs"
+					var mu sync.Mutex
+					var events []Event
+					team := streamingTeam(t, Claude, enabled, func(e Event) { mu.Lock(); events = append(events, e); mu.Unlock() }, "FIXTURE_STREAM_RUN_COUNT="+marker)
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					a, err := team.Start(ctx, "a")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer a.Close()
+					suffix, want := "empty", ""
+					if partial {
+						suffix, want = "partial", "Safe partial"
+					}
+					h, err := a.Message(ctx, "stream-api-error-"+variant+"-"+suffix)
+					if err != nil {
+						t.Fatal(err)
+					}
+					r, err := h.Wait(ctx)
+					if err == nil || r.Text != want || r.Cost.ReportedUSD == nil || *r.Cost.ReportedUSD != 0.01 {
+						t.Fatalf("API-error result: %+v, %v", r, err)
+					}
+					mu.Lock()
+					public, _ := json.Marshal(events)
+					mu.Unlock()
+					encoded, _ := json.Marshal(r)
+					if strings.Contains(string(public)+string(encoded)+err.Error(), "secret-") {
+						t.Fatal("API diagnostic became public content")
+					}
+					if !enabled {
+						for _, e := range events {
+							if e.Type == EventOutputDelta || e.Type == EventOutputMessage || e.Type == EventNativeProgress {
+								t.Fatal("API-error output without opt-in")
+							}
+						}
+					}
+					assertClaudeFailureNotReplayed(t, a, ctx, marker)
+				})
+			}
+		}
+	}
+}
+
+func TestClaudeUncheckedDenialPreservesModelResult(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		for _, suffix := range []string{"", "-no-verdict", "-after-error", "-result-only"} {
+			t.Run(strconv.FormatBool(enabled)+suffix, func(t *testing.T) {
+				marker := t.TempDir() + "/native-runs"
+				var mu sync.Mutex
+				var events []Event
+				team := streamingTeam(t, Claude, enabled, func(e Event) { mu.Lock(); events = append(events, e); mu.Unlock() }, "FIXTURE_STREAM_RUN_COUNT="+marker)
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				a, err := team.Start(ctx, "a")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer a.Close()
+				h, err := a.Message(ctx, "stream-permission-denial"+suffix)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := h.Wait(ctx)
+				if err == nil || r.Text != "Genuine final answer" || r.Cost.ReportedUSD == nil || *r.Cost.ReportedUSD != 0.01 {
+					t.Fatalf("unchecked-denial result: %+v, %v", r, err)
+				}
+				mu.Lock()
+				public, _ := json.Marshal(events)
+				mu.Unlock()
+				result, _ := json.Marshal(r)
+				if strings.Contains(string(public)+string(result)+err.Error(), "secret-") {
+					t.Fatal("native permission metadata escaped")
+				}
+				assertClaudeFailureNotReplayed(t, a, ctx, marker)
+			})
+		}
+	}
+}
+
+func assertClaudeFailureNotReplayed(t *testing.T, a *Agent, ctx context.Context, marker string) {
+	t.Helper()
+	h, err := a.Message(ctx, "stream-ok")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = h.Wait(ctx)
+	if err == nil || !strings.Contains(err.Error(), "conversation is lost or uncertain") {
+		t.Fatalf("failed conversation admitted followup: %v", err)
+	}
+	attempts, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(attempts), "\n") != 1 {
+		t.Fatalf("native work replayed: %q", attempts)
 	}
 }

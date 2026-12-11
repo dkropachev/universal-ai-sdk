@@ -33,6 +33,12 @@
       "system status text",
       "subagent output"
     ],
-    "syntheticErrorDiscriminator": "assistant.error: SDKAssistantMessageError; nonempty error marks provider diagnostics, excluded from model answer events"
+    "syntheticErrorDiscriminator": "assistant.error: SDKAssistantMessageError; nonempty error marks provider diagnostics, excluded from model answer events",
+    "failedSuccessResultText": {
+      "sourceType": "SDKResultMessage comment and SDKResultSuccess in matching sdk.d.ts",
+      "apiError": "subtype=success with is_error=true can carry API diagnostic text in result; exclude that text",
+      "permissionDenial": "permission_denials[].auto_mode_unchecked can instead mark a failure whose result is genuine final assistant text; retain it unless the latest main-conversation assistant is a synthetic error",
+      "partialText": "Retain available genuine assistant blocks on failure, including with public streaming disabled"
+    }
   }
 }

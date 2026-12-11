@@ -132,15 +132,12 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit fu
 		var p struct {
 			SessionID string `json:"sessionId"`
 			Update    struct {
-				Kind       string `json:"sessionUpdate"`
-				ToolCallID string `json:"toolCallId"`
-				ToolKind   string `json:"kind"`
-				Status     string `json:"status"`
-				Content    struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"content"`
-				Cost *struct {
+				Kind       string          `json:"sessionUpdate"`
+				ToolCallID string          `json:"toolCallId"`
+				ToolKind   string          `json:"kind"`
+				Status     string          `json:"status"`
+				Content    json.RawMessage `json:"content"`
+				Cost       *struct {
 					Amount   *float64 `json:"amount"`
 					Currency string   `json:"currency"`
 				} `json:"cost"`
@@ -154,10 +151,19 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit fu
 		}
 		switch p.Update.Kind {
 		case "agent_message_chunk":
-			if p.Update.Content.Type == "text" {
-				answer.WriteString(p.Update.Content.Text)
+			// Message chunks contain one block; tool-call content is an array
+			// of tool results and must stay outside this answer decoder.
+			var content struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			if json.Unmarshal(p.Update.Content, &content) != nil {
+				return errors.New("malformed ACP message content")
+			}
+			if content.Type == "text" {
+				answer.WriteString(content.Text)
 				if n.config.StreamOutput {
-					output.output(EventOutputDelta, "answer", 0, p.Update.Content.Text, "")
+					output.output(EventOutputDelta, "answer", 0, content.Text, "")
 				}
 			}
 		case "tool_call", "tool_call_update":
