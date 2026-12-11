@@ -22,7 +22,7 @@
     ],
     "messageIdentity": "event.message.id on message_start; assistant.message.id on snapshots",
     "textDelta": "content_block_delta with index, delta.type=text_delta and delta.text",
-    "completeText": "assistant.message.content text blocks; emitted before content_block_stop",
+    "completeText": "assistant.message.content text blocks; SDKAssistantMessage documents one completed block per streaming frame, and consecutive frames can share message.id",
     "toolProgress": "tool_progress.tool_use_id; metadata only, no completion guarantee",
     "toolCompletion": "user.message.content tool_result blocks with tool_use_id and optional is_error",
     "excluded": [

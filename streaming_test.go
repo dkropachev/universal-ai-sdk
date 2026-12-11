@@ -329,14 +329,16 @@ func TestNativeStreamingBlockedCancellation(t *testing.T) {
 				}
 			})
 			// Release before cleanup waits for the callback. Every wait below is bounded.
-			defer close(release)
+			var releaseOnce sync.Once
+			unblock := func() { releaseOnce.Do(func() { close(release) }) }
+			defer unblock()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			a, err := team.Start(ctx, "a")
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer a.Close()
+			defer func() { unblock(); a.Close() }()
 			taskCtx, stop := context.WithCancel(ctx)
 			defer stop()
 			h, err := a.Message(taskCtx, "stream-hang")
@@ -411,19 +413,34 @@ func TestStreamDeliveryCountBound(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	entered, release := make(chan struct{}), make(chan struct{})
-	d := newStreamDelivery(ctx, cancel, func(Event) { close(entered); <-release })
+	var once sync.Once
+	d := newStreamDelivery(ctx, cancel, func(Event) { once.Do(func() { close(entered) }); <-release })
 	defer close(release)
-	d.send(Event{})
-	select {
-	case <-entered:
-	case <-time.After(time.Second):
-		t.Fatal("delivery never started")
-	}
-	for i := 0; i < streamEventLimit+1; i++ {
+	// Independently bound both send and finish. A blocking-send regression can
+	// ignore ctx while holding a full queue, so ctx alone cannot bound this test.
+	done := make(chan error, 1)
+	timer := time.NewTimer(2 * time.Second)
+	defer timer.Stop()
+	go func() {
 		d.send(Event{})
-	}
-	if err := d.finish(); !errors.Is(err, ErrStreamBackpressure) {
-		t.Fatalf("count bound: %v", err)
+		select {
+		case <-entered:
+		case <-ctx.Done():
+			done <- ctx.Err()
+			return
+		}
+		for i := 0; i < streamEventLimit+1; i++ {
+			d.send(Event{})
+		}
+		done <- d.finish()
+	}()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrStreamBackpressure) {
+			t.Fatalf("count bound: %v", err)
+		}
+	case <-timer.C:
+		t.Fatal("delivery send/finish did not return within 2s")
 	}
 }
 
@@ -542,14 +559,16 @@ func TestNativeFailureDoesNotWaitForBlockedDelivery(t *testing.T) {
 			<-release
 		}
 	}, "FIXTURE_STREAM_RELEASE="+marker)
-	defer close(release)
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	a, err := team.Start(ctx, "a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.Close()
+	defer func() { unblock(); a.Close() }()
 	h, err := a.Message(ctx, "stream-fail")
 	if err != nil {
 		t.Fatal(err)

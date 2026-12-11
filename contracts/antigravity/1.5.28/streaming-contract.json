@@ -9,7 +9,7 @@
     "method": "session/update",
     "sessionUpdate": "agent_message_chunk",
     "fields": ["sessionId", "update.content.type=text", "update.content.text"],
-    "identity": "No message ID in this chunk contract; one synthetic public message per prompt"
+    "identity": "This reviewed 1.5.28 adapter does not consume optional messageId values; one synthetic public message per prompt"
   },
   "progress": {
     "method": "session/update",
