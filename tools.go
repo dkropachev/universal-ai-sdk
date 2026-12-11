@@ -95,7 +95,7 @@ func toolFailure(err error) (string, string) {
 	if errors.As(err, &inputErr) {
 		return inputErr.Error(), "invalid_arguments"
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrQuestionCanceled) {
 		return "tool call canceled", "canceled"
 	}
 	return "tool call failed; check handler and arguments", "handler_error"
@@ -157,6 +157,9 @@ func (e *toolEndpoint) close() { e.end(); _ = e.server.Close() }
 func (e *toolEndpoint) current(parent context.Context) (context.Context, context.CancelFunc, func(Event), error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if parent.Err() != nil {
+		return nil, nil, nil, parent.Err()
+	}
 	if e.active == nil || e.active.Err() != nil {
 		return nil, nil, nil, errors.New("no active message")
 	}
@@ -168,6 +171,9 @@ func (e *toolEndpoint) tools() []Tool {
 	tools := append([]Tool(nil), e.config.Tools...)
 	if e.config.OnInput != nil {
 		tools = append(tools, Tool{Name: "request_input", Description: "Ask the user a question and wait for an answer.", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"question": map[string]any{"type": "string", "minLength": 1}}, "required": []string{"question"}, "additionalProperties": false}})
+	}
+	if e.config.OnQuestion != nil {
+		tools = append(tools, questionTool())
 	}
 	return tools
 }
@@ -187,6 +193,15 @@ func (e *toolEndpoint) invoke(ctx context.Context, name string, input json.RawMe
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
+		}
+		if name == "request_questions" && e.config.OnQuestion != nil {
+			var args struct {
+				Questions []Question `json:"questions"`
+			}
+			if questionJSON(input, &args) != nil {
+				return nil, ErrQuestionInvalid
+			}
+			return e.question(ctx, QuestionRequest{Provider: e.config.Provider, Questions: args.Questions})
 		}
 		if name == "request_input" && e.config.OnInput != nil {
 			var args struct {
@@ -334,22 +349,4 @@ func (e *toolEndpoint) approval(parent context.Context, kind, tool string, detai
 		return false, errors.New("invalid approval decision")
 	}
 	return decision == AllowOnce && err == nil, err
-}
-
-// Only plain, free-text questions can use OnInput faithfully. Choices and other
-// structured dialogs require a richer API and are deliberately denied.
-func plainQuestion(params json.RawMessage) (string, string, bool) {
-	var q struct {
-		Questions []struct {
-			ID       string `json:"id"`
-			Question string `json:"question"`
-			Options  []any  `json:"options"`
-			IsSecret bool   `json:"isSecret"`
-		} `json:"questions"`
-	}
-	if json.Unmarshal(params, &q) != nil || len(q.Questions) != 1 || len(q.Questions[0].Options) > 0 || q.Questions[0].IsSecret {
-		return "", "", false
-	}
-	x := q.Questions[0]
-	return x.ID, x.Question, strings.TrimSpace(x.Question) != ""
 }

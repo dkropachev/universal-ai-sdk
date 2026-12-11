@@ -23,7 +23,15 @@ These subscription paths target people executing their own workflow binaries wit
 - Keep `Backend.Run(context.Context, Request, func(Event)) (Response, error)`. `Request.AgentID` now identifies a logical instance, including identical configurations.
 - Remove public `Session`, `Resume`, `Result.Session`, session accessors and protocol clients. Retain an owned `Agent` and send follow-up messages. Conversation IDs and cumulative baselines stay private.
 - Replace `SDKRuntime.Node`/`SessionDirectory` and all JavaScript/Python adapter options with a fresh private native runtime installed by `InstallRuntime`.
-- Use `OnInput` for free-text questions and `OnApproval` for authorization. Unhandled approvals are denied; richer native dialogs cannot be faithfully reduced to strings.
+- Use `OnQuestion` for typed questions, `OnInput` for legacy free text, and `OnApproval` for authorization. Unhandled approvals are denied. Unsupported native dialogs fail explicitly.
+
+| Question surface | Identity | Choices and free text | Sensitive handling |
+| --- | --- | --- | --- |
+| Codex native | Native question IDs; generated option IDs | Multiple questions; single-select options; free text with no options or `isOther`; no native multi-select declaration | Native `isSecret` requires explicit opt-in |
+| Claude native | Generated question and option IDs; native answers keyed by question text | 1–4 questions, 2–4 options, multi-select and Other; ambiguous text/labels and annotations rejected | No native sensitivity flag |
+| Shared MCP, all providers | Caller-supplied question and option IDs | Multiple questions, single/multi-select, optional free text | Explicit `sensitive` requires opt-in |
+
+Every typed response answers all questions once or cancels the entire request. Native cancellation becomes an error/denial; MCP cancellation becomes a tool error. `request_input` retains its original string contract. Native and shared question callbacks prefer `OnQuestion`; only a lone nonsensitive free-text native question falls back to `OnInput`. Question content and answers stay out of diagnostic/accounting events, but a model can repeat its inputs in model output. See each provider guide for pinned wire limits.
 - Optional `BackendStarter.Start(ctx, Request)` initializes without model work. Optional `BackendCloser.CloseAgent(ctx, AgentID)` releases instance resources. Custom backends retain their own private state by AgentID.
 
 Never replay a crashed or interrupted operation automatically. A failed native instance stays failed; explicitly starting another agent makes the loss of conversation visible. Accounting records accepted failures/cancellations once, and unknown values remain unknown. Provider estimates and subscription valuations are not charged amounts.

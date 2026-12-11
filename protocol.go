@@ -35,25 +35,26 @@ type wireFrame struct {
 // A dedicated reader dispatches replies and callbacks without executing user code.
 // A bounded event backlog fails the connection instead of silently losing usage.
 type connection struct {
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	stdout    io.ReadCloser
-	mu        sync.Mutex
-	writeMu   sync.Mutex
-	pending   map[string]chan wireFrame
-	callbacks map[string]context.CancelFunc
-	next      uint64
-	events    chan wireFrame
-	done      chan struct{}
-	exited    chan struct{}
-	closeDone chan struct{}
-	closeOnce sync.Once
-	err       error
-	rpc       bool
-	handler   func(context.Context, wireFrame) (any, error)
-	ctx       context.Context
-	cancel    context.CancelFunc
-	maximum   int
+	cmd            *exec.Cmd
+	stdin          io.WriteCloser
+	stdout         io.ReadCloser
+	mu             sync.Mutex
+	writeMu        sync.Mutex
+	pending        map[string]chan wireFrame
+	callbacks      map[string]context.CancelFunc
+	next           uint64
+	events         chan wireFrame
+	done           chan struct{}
+	exited         chan struct{}
+	closeDone      chan struct{}
+	closeOnce      sync.Once
+	err            error
+	rpc            bool
+	handler        func(context.Context, wireFrame) (any, error)
+	ctx            context.Context
+	cancel         context.CancelFunc
+	maximum        int
+	callbackParent context.Context
 }
 
 func openConnection(executable string, args, env []string, cwd string, rpc bool, maximum int, handler func(context.Context, wireFrame) (any, error)) (*connection, error) {
@@ -284,13 +285,33 @@ func (c *connection) deliver(id string, f wireFrame) {
 		}
 	}
 }
+
+// Capture the active message at frame intake, before callback goroutines can
+// be delayed until another turn. Startup callbacks retain connection scope.
+func (c *connection) beginMessageCallbacks(ctx context.Context) {
+	c.mu.Lock()
+	c.callbackParent = ctx
+	c.mu.Unlock()
+}
+func (c *connection) endMessageCallbacks(ctx context.Context) {
+	c.mu.Lock()
+	if c.callbackParent == ctx {
+		c.callbackParent = nil
+	}
+	c.mu.Unlock()
+}
+
 func (c *connection) callback(id string, f wireFrame) {
 	if id == "" {
 		c.fail(errors.New("native callback has no id"))
 		return
 	}
-	ctx, cancel := context.WithCancel(c.ctx)
 	c.mu.Lock()
+	parent := c.callbackParent
+	if parent == nil {
+		parent = c.ctx
+	}
+	ctx, cancel := context.WithCancel(parent)
 	if _, ok := c.callbacks[id]; ok {
 		c.mu.Unlock()
 		cancel()

@@ -149,17 +149,9 @@ func TestMCPAuthorizationValidationFailureAndCancellation(t *testing.T) {
 	}
 }
 
-func TestToolSchemasAreSelfContainedAndNativeQuestionsFaithful(t *testing.T) {
+func TestToolSchemasAreSelfContained(t *testing.T) {
 	tool := Tool{InputSchema: map[string]any{"type": "object", "properties": map[string]any{"remote": map[string]any{"$ref": "https://example.invalid/schema"}}}}
 	if checkToolSchema(tool) == nil {
 		t.Fatal("accepted remote schema reference")
-	}
-	for _, question := range []string{`{"questions":[{"id":"q","question":"Pick","options":[{"label":"a"}]}]}`, `{"questions":[{"id":"q","question":"Password","isSecret":true}]}`, `{"questions":[]}`} {
-		if _, _, ok := plainQuestion(json.RawMessage(question)); ok {
-			t.Fatal("flattened structured/secret native dialog")
-		}
-	}
-	if id, q, ok := plainQuestion(json.RawMessage(`{"questions":[{"id":"q","question":"Which language?"}]}`)); !ok || id != "q" || q != "Which language?" {
-		t.Fatal(id, q, ok)
 	}
 }

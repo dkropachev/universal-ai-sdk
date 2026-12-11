@@ -158,6 +158,12 @@ func New(options Options) (*Orchestrator, error) {
 		if config.OnInput != nil && seen["request_input"] {
 			return nil, fmt.Errorf("agent %s: request_input is reserved when OnInput is set", name)
 		}
+		if config.OnQuestion != nil && seen["request_questions"] {
+			return nil, fmt.Errorf("agent %s: request_questions is reserved when OnQuestion is set", name)
+		}
+		if config.AllowSensitiveQuestions && config.OnQuestion == nil {
+			return nil, errors.New("AllowSensitiveQuestions requires OnQuestion")
+		}
 		o.configs[name] = copyConfig(config)
 		o.outputs[name] = output
 	}

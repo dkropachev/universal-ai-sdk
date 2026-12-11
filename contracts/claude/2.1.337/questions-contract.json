@@ -1,0 +1,40 @@
+{
+  "version": "2.1.337",
+  "binarySha256": "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282",
+  "sdkWrapper": {
+    "package": "@anthropic-ai/claude-agent-sdk",
+    "version": "0.3.337",
+    "source": "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.337.tgz",
+    "packageSha1": "fdb96442e63e5bb18e895b9b32256e6258e2a53d",
+    "inputDeclaration": "sdk-tools.d.ts AskUserQuestionInput",
+    "outputDeclaration": "sdk-tools.d.ts AskUserQuestionOutput"
+  },
+  "request": {
+    "subtype": "can_use_tool",
+    "tool_name": "AskUserQuestion",
+    "questions": "1..4; question, header, options (2..4 label/description, optional preview), multiSelect",
+    "optionalInput": [
+      "answers",
+      "annotations",
+      "metadata"
+    ],
+    "nativeQuestionIds": false,
+    "nativeOptionIds": false,
+    "freeText": "Other is supplied automatically"
+  },
+  "response": {
+    "behavior": "allow",
+    "updatedInput": "original input plus answers keyed by exact question text",
+    "multiSelect": "comma-separated option labels; SDK rejects comma-bearing labels in multi-select questions",
+    "cancel": "deny; AskUserQuestion has no typed cancellation field"
+  },
+  "withdrawal": "control_cancel_request.request_id aborts pending callback; late response ignored",
+  "unsupported": [
+    "duplicate question text",
+    "duplicate option labels",
+    "nonempty prepopulated answers",
+    "nonempty annotations",
+    "unknown question fields"
+  ],
+  "separateAPIs": "request_user_dialog cancellation and unanswered annotations are not AskUserQuestion fields"
+}

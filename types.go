@@ -31,13 +31,19 @@ type Tool struct {
 }
 
 type AgentConfig struct {
-	Provider     Provider                                                         `json:"provider"`
-	Model        string                                                           `json:"model,omitempty"`
-	Instructions string                                                           `json:"instructions,omitempty"`
-	Directory    string                                                           `json:"cwd,omitempty"`
-	Tools        []Tool                                                           `json:"tools,omitempty"`
-	OnInput      func(ctx context.Context, question string) (string, error)       `json:"-"`
-	OnApproval   func(context.Context, ApprovalRequest) (ApprovalDecision, error) `json:"-"`
+	Provider     Provider                                                   `json:"provider"`
+	Model        string                                                     `json:"model,omitempty"`
+	Instructions string                                                     `json:"instructions,omitempty"`
+	Directory    string                                                     `json:"cwd,omitempty"`
+	Tools        []Tool                                                     `json:"tools,omitempty"`
+	OnInput      func(ctx context.Context, question string) (string, error) `json:"-"`
+	// OnQuestion handles typed native and shared MCP questions. It takes precedence
+	// over OnInput for native questions; request_input keeps using OnInput.
+	OnQuestion func(context.Context, QuestionRequest) (QuestionResponse, error) `json:"-"`
+	// AllowSensitiveQuestions explicitly permits isSecret questions to OnQuestion.
+	// OnInput never receives sensitive questions.
+	AllowSensitiveQuestions bool                                                             `json:"allowSensitiveQuestions,omitempty"`
+	OnApproval              func(context.Context, ApprovalRequest) (ApprovalDecision, error) `json:"-"`
 	// OutputSchema requests native schema-constrained output for this agent's
 	// messages. Nil keeps ordinary text output. References resolve locally,
 	// including bundled standard meta-schemas; external retrieval is disabled.

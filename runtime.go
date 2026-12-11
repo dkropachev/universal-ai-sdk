@@ -33,6 +33,7 @@ type nativeAgent struct {
 	conversation, model string
 	failed              bool
 	gate                sync.Mutex
+	questions           questionState
 }
 
 func mergeEnv(layers ...[]string) []string {
@@ -247,8 +248,11 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 		delivery = newStreamDelivery(runCtx, cancel, emit)
 		nativeEmit = delivery.send
 	}
-	n.tools.begin(runCtx, emit)
-	defer n.tools.end()
+	callbackCtx, cancelCallbacks := context.WithCancel(runCtx)
+	defer cancelCallbacks()
+	n.tools.begin(callbackCtx, emit)
+	n.conn.beginMessageCallbacks(callbackCtx)
+	defer func() { n.conn.endMessageCallbacks(callbackCtx); n.tools.end() }()
 	stop := context.AfterFunc(runCtx, n.conn.close)
 	defer stop()
 	var response Response
@@ -261,6 +265,10 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	case Antigravity:
 		response, err = n.runAntigravity(runCtx, request.Prompt, nativeEmit)
 	}
+	// A native result ends the interaction window even while output delivery
+	// drains. Late user handlers cannot answer a later message.
+	cancelCallbacks()
+	n.tools.end()
 	if delivery != nil {
 		// Native failure must also release completion from a blocked callback.
 		if err != nil {

@@ -1,0 +1,318 @@
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func fixtureRecordQuestionReply(f map[string]json.RawMessage) {
+	marker := os.Getenv("FIXTURE_QUESTION_REPLIES")
+	if marker == "" {
+		return
+	}
+	var kind string
+	_ = json.Unmarshal(f["type"], &kind)
+	if kind == "control_response" || (f["id"] != nil && f["method"] == nil && (f["result"] != nil || f["error"] != nil)) {
+		file, err := os.OpenFile(marker, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			os.Exit(25)
+		}
+		_, _ = file.WriteString("reply\n")
+		file.Close()
+	}
+}
+func fixtureQuestions(p Provider, prompt, session, turn string, send func(any), decoder *json.Decoder) (string, bool) {
+	if !strings.HasPrefix(prompt, "questions-") {
+		return "", false
+	}
+	if prompt == "questions-no-late" {
+		return "No late response", true
+	}
+	options := []any{map[string]any{"label": "Go", "description": "Compiled"}, map[string]any{"label": "Rust", "description": "Safe"}}
+	var request any
+	if p == Codex {
+		params := map[string]any{"threadId": session, "turnId": turn, "itemId": "question-item", "isBlocking": true, "questions": []any{
+			map[string]any{"id": "native-language", "header": "Language", "question": "secret-question-language", "options": options},
+			map[string]any{"id": "native-free", "header": "Free", "question": "secret-question-free"},
+		}}
+		if prompt == "questions-stale" {
+			params["turnId"] = "past-turn"
+		}
+		if prompt == "questions-unsupported" {
+			params["multiSelect"] = true
+		}
+		request = map[string]any{"id": "typed-question", "method": "item/tool/requestUserInput", "params": params}
+	} else {
+		input := map[string]any{"questions": []any{
+			map[string]any{"header": "Language", "question": "secret-question-language", "multiSelect": false, "options": options},
+			map[string]any{"header": "Checks", "question": "secret-question-checks", "multiSelect": true, "options": []any{map[string]any{"label": "Unit", "description": "Fast"}, map[string]any{"label": "Race", "description": "Concurrent"}}},
+			map[string]any{"header": "Flavor", "question": "secret-question-flavor", "multiSelect": false, "options": []any{map[string]any{"label": "Tea", "description": "Hot"}, map[string]any{"label": "Coffee", "description": "Dark"}}},
+		}}
+		if prompt == "questions-unsupported" {
+			input["invented"] = true
+		}
+		request = map[string]any{"type": "control_request", "request_id": "typed-question", "request": map[string]any{"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "native-tool-question", "input": input}}
+	}
+	send(request)
+	if prompt == "questions-withdraw" || prompt == "questions-late" {
+		deadline := time.NewTimer(3 * time.Second)
+		defer deadline.Stop()
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		marker := os.Getenv("FIXTURE_QUESTION_STARTED")
+		for {
+			if _, err := os.Stat(marker); err == nil {
+				break
+			}
+			select {
+			case <-deadline.C:
+				os.Exit(26)
+			case <-tick.C:
+			}
+		}
+		if prompt == "questions-withdraw" {
+			send(map[string]any{"type": "control_cancel_request", "request_id": "typed-question"})
+		}
+		return "Question no longer needed", true
+	}
+	var response map[string]json.RawMessage
+	if decoder.Decode(&response) != nil {
+		os.Exit(27)
+	}
+	denied := false
+	if p == Codex {
+		denied = response["error"] != nil
+		if !denied {
+			var result struct {
+				Answers map[string]struct {
+					Answers []string `json:"answers"`
+				} `json:"answers"`
+			}
+			_ = json.Unmarshal(response["result"], &result)
+			if strings.Join(result.Answers["native-language"].Answers, ",") != "Rust" || strings.Join(result.Answers["native-free"].Answers, ",") != "secret-custom-answer" {
+				os.Exit(28)
+			}
+		}
+	} else {
+		var envelope struct {
+			Response struct {
+				Behavior string `json:"behavior"`
+				Input    struct {
+					Answers map[string]string `json:"answers"`
+				} `json:"updatedInput"`
+			} `json:"response"`
+			Subtype string `json:"subtype"`
+		}
+		_ = json.Unmarshal(response["response"], &envelope)
+		denied = envelope.Subtype != "success" || envelope.Response.Behavior != "allow"
+		if !denied {
+			answers := envelope.Response.Input.Answers
+			if answers["secret-question-language"] != "Rust" || answers["secret-question-checks"] != "Unit, Race" || answers["secret-question-flavor"] != "secret-custom-answer" {
+				os.Exit(29)
+			}
+		}
+	}
+	if denied {
+		return "Question rejected", true
+	}
+	return "Questions accepted", true
+}
+
+func nativeQuestionAnswer(_ context.Context, r QuestionRequest) (QuestionResponse, error) {
+	response := QuestionResponse{}
+	for _, q := range r.Questions {
+		a := QuestionAnswer{QuestionID: q.ID}
+		switch q.Header {
+		case "Language":
+			a.OptionIDs = []string{q.Options[1].ID}
+		case "Checks":
+			a.OptionIDs = []string{q.Options[0].ID, q.Options[1].ID}
+		default:
+			a.Text = questionText("secret-custom-answer")
+		}
+		response.Answers = append(response.Answers, a)
+	}
+	return response, nil
+}
+func TestNativeTypedQuestionsAndRedaction(t *testing.T) {
+	for _, provider := range []Provider{Codex, Claude} {
+		t.Run(string(provider), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			runtime := fixtureRuntime(t, provider)
+			var mu sync.Mutex
+			var events []Event
+			var calls, approvals atomic.Int32
+			team, err := New(Options{Backend: runtime, OnEvent: func(e Event) { mu.Lock(); events = append(events, e); mu.Unlock() }, Agents: map[string]AgentConfig{"a": {Provider: provider, OnQuestion: func(ctx context.Context, r QuestionRequest) (QuestionResponse, error) {
+				calls.Add(1)
+				if r.Provider != provider {
+					t.Error(r.Provider)
+				}
+				for _, q := range r.Questions {
+					if q.ID == "" {
+						t.Error("missing id")
+					}
+					for _, o := range q.Options {
+						if o.ID == o.Label {
+							t.Error("native label presented as native option ID")
+						}
+					}
+				}
+				return nativeQuestionAnswer(ctx, r)
+			}, OnApproval: func(context.Context, ApprovalRequest) (ApprovalDecision, error) { approvals.Add(1); return Deny, nil }}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer team.Close()
+			for i := 0; i < 2; i++ {
+				result, err := team.Run(ctx, "a", "questions-valid")
+				if err != nil || result.Text != "Questions accepted" {
+					t.Fatal(result, err)
+				}
+			}
+			if calls.Load() != 2 || approvals.Load() != 0 {
+				t.Fatal(calls.Load(), approvals.Load())
+			}
+			mu.Lock()
+			data, _ := json.Marshal(events)
+			mu.Unlock()
+			ledger, _ := json.Marshal(team.Ledger().Entries())
+			if strings.Contains(string(data), "secret-") || strings.Contains(string(ledger), "secret-") {
+				t.Fatal("question contents leaked")
+			}
+			if len(team.Ledger().Entries()) != 2 {
+				t.Fatal("accounting lost")
+			}
+		})
+	}
+}
+func TestNativeQuestionsInvalidUnavailableAndCanceled(t *testing.T) {
+	for _, provider := range []Provider{Codex, Claude} {
+		for _, mode := range []string{"unavailable", "invalid", "cancel", "handler-error", "unsupported", "stale"} {
+			if provider == Claude && mode == "stale" {
+				continue
+			}
+			t.Run(string(provider)+"/"+mode, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				config := AgentConfig{Provider: provider}
+				var calls atomic.Int32
+				if mode != "unavailable" {
+					config.OnQuestion = func(context.Context, QuestionRequest) (QuestionResponse, error) {
+						calls.Add(1)
+						switch mode {
+						case "cancel":
+							return QuestionResponse{Canceled: true}, nil
+						case "handler-error":
+							return QuestionResponse{}, errors.New("secret-handler-error")
+						default:
+							return QuestionResponse{}, nil
+						}
+					}
+				}
+				runtime := fixtureRuntime(t, provider)
+				team := newTestTeamWithConfig(t, runtime, config)
+				prompt := "questions-valid"
+				if mode == "unsupported" || mode == "stale" {
+					prompt = "questions-" + mode
+				}
+				result, err := team.Run(ctx, "a", prompt)
+				if err != nil || result.Text != "Question rejected" {
+					t.Fatal(result, err)
+				}
+				expected := int32(1)
+				if mode == "unavailable" || mode == "unsupported" || mode == "stale" {
+					expected = 0
+				}
+				if calls.Load() != expected {
+					t.Fatal(calls.Load())
+				}
+				if len(team.Ledger().Entries()) != 1 {
+					t.Fatal("ledger missing rejected question task")
+				}
+			})
+		}
+	}
+}
+func TestNativeQuestionWithdrawalAndLateCompletion(t *testing.T) {
+	for _, mode := range []string{"questions-withdraw", "questions-late"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			dir := t.TempDir()
+			started := filepath.Join(dir, "started")
+			replies := filepath.Join(dir, "replies")
+			runtime := fixtureRuntime(t, Claude, "FIXTURE_QUESTION_STARTED="+started, "FIXTURE_QUESTION_REPLIES="+replies)
+			done := make(chan struct{})
+			config := AgentConfig{Provider: Claude, OnQuestion: func(handlerCtx context.Context, r QuestionRequest) (QuestionResponse, error) {
+				if err := os.WriteFile(started, []byte("ready"), 0600); err != nil {
+					t.Error(err)
+				}
+				select {
+				case <-handlerCtx.Done():
+				case <-ctx.Done():
+					t.Error("question handler not canceled")
+				}
+				defer close(done)
+				// Deliberately return a valid response after cancellation.
+				return nativeQuestionAnswer(context.Background(), r)
+			}}
+			team := newTestTeamWithConfig(t, runtime, config)
+			agent, err := team.Start(ctx, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer agent.Close()
+			task, err := agent.Message(ctx, mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = task.Wait(ctx); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-done:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			runtime.mu.Lock()
+			native := runtime.agents[agent.c.id]
+			runtime.mu.Unlock()
+			ticker := time.NewTicker(time.Millisecond)
+			defer ticker.Stop()
+			for {
+				native.conn.mu.Lock()
+				pending := len(native.conn.callbacks)
+				native.conn.mu.Unlock()
+				if pending == 0 {
+					break
+				}
+				select {
+				case <-ticker.C:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			next, err := agent.Message(ctx, "questions-no-late")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result, err := next.Wait(ctx); err != nil || result.Text != "No late response" {
+				t.Fatal(result, err)
+			}
+			if data, err := os.ReadFile(replies); err == nil && len(data) > 0 {
+				t.Fatal("late question response sent", string(data))
+			} else if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
