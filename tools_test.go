@@ -3,13 +3,87 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+func TestMCPRejectedAttemptsHaveSafeFeedbackAndCorrelatedEvents(t *testing.T) {
+	const secret = "credential-do-not-emit"
+	var calls atomic.Int32
+	endpoint, err := openTools(AgentConfig{Tools: []Tool{{Name: "search", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"context": map[string]any{"type": "integer", "minimum": 0, "maximum": 10}}, "required": []string{"context"}, "additionalProperties": false}, Execute: func(context.Context, json.RawMessage) (any, error) {
+		calls.Add(1)
+		return nil, errors.New(secret)
+	}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer endpoint.close()
+	var mu sync.Mutex
+	var events []Event
+	endpoint.begin(context.Background(), func(e Event) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, e)
+	})
+	for _, test := range []struct{ name, args, want, status string }{
+		{"search", `{"context":14}`, `\"context\" must be <= 10`, "invalid_arguments"},
+		{"search", `{"context":-1}`, `\"context\" must be >= 0`, "invalid_arguments"},
+		{"search", `{"context":"` + secret + `"}`, "must have type integer", "invalid_arguments"},
+		{"search", `{"context":2,"` + secret + `":1}`, "check required fields", "invalid_arguments"},
+		{"search", `{"context":2}`, "tool call failed; check handler", "handler_error"},
+		{secret, `{}`, "tool call failed; check handler", "handler_error"},
+	} {
+		body := `{"jsonrpc":"2.0","id":"` + secret + `","method":"tools/call","params":{"name":"` + test.name + `","arguments":` + test.args + `}}`
+		req, _ := http.NewRequest(http.MethodPost, endpoint.url, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+endpoint.token)
+		response, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		var reply struct {
+			Result struct {
+				Content []struct{ Text string }
+				IsError bool
+			}
+		}
+		if err := json.Unmarshal(data, &reply); err != nil {
+			t.Fatal(err)
+		}
+		// Decode text separately: the JSON-RPC reply intentionally echoes its ID.
+		text := reply.Result.Content[0].Text
+		want := strings.ReplaceAll(test.want, `\"`, `"`)
+		if !reply.Result.IsError || !strings.Contains(text, want) || strings.Contains(text, secret) {
+			t.Fatal("unsafe or unhelpful error", text)
+		}
+		mu.Lock()
+		if len(events) != 2 || events[0].Type != "tool.call" || events[1].Type != "tool.result" {
+			t.Fatal("rejected attempt missing from events", events)
+		}
+		var start, end map[string]string
+		_ = json.Unmarshal(events[0].Data, &start)
+		_ = json.Unmarshal(events[1].Data, &end)
+		if start["callId"] == "" || start["callId"] != end["callId"] || start["status"] != "started" || end["status"] != test.status {
+			t.Fatal("missing correlation or outcome", start, end)
+		}
+		encoded, _ := json.Marshal(events)
+		if strings.Contains(string(encoded), secret) {
+			t.Fatal("events leaked submitted credentials")
+		}
+		events = nil
+		mu.Unlock()
+	}
+	if calls.Load() != 1 {
+		t.Fatal("rejected arguments reached handler", calls.Load())
+	}
+}
 
 func TestMCPAuthorizationValidationFailureAndCancellation(t *testing.T) {
 	var calls atomic.Int32
