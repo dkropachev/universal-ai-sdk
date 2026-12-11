@@ -16,6 +16,14 @@ func nativeObject(native map[string]any, key string) map[string]any {
 	return make(map[string]any)
 }
 func validateNative(c AgentConfig) error {
+	if _, err := compileOutputSchema(c.OutputSchema); err != nil {
+		return err
+	}
+	return validateNativeOptions(c)
+}
+
+// validateNativeOptions checks the remaining options after schema compilation.
+func validateNativeOptions(c AgentConfig) error {
 	if c.Provider != Codex && c.Provider != Claude && c.Provider != Antigravity {
 		return errors.New("unsupported native provider")
 	}
@@ -23,9 +31,6 @@ func validateNative(c AgentConfig) error {
 		return errors.New("unsupported billing mode")
 	}
 	if c.OutputSchema != nil {
-		if _, err := compileOutputSchema(c.OutputSchema); err != nil {
-			return err
-		}
 		if c.Provider == Antigravity {
 			return ErrUnsupportedOutputSchema
 		}

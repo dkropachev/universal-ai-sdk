@@ -106,6 +106,9 @@ func New(options Options) (*Orchestrator, error) {
 		if err != nil {
 			return nil, fmt.Errorf("agent %s: %w", name, err)
 		}
+		if output != nil {
+			config.OutputSchema = output.document
+		}
 		if _, err := json.Marshal(config); err != nil {
 			return nil, fmt.Errorf("agent %s: configuration must be JSON-serializable: %w", name, err)
 		}

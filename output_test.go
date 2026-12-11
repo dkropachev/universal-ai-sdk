@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -86,6 +87,105 @@ type panickingSchemaMarshaler struct{}
 
 func (panickingSchemaMarshaler) MarshalJSON() ([]byte, error) {
 	panic("secret-credential-do-not-log")
+}
+
+type statefulSchemaMarshaler struct {
+	calls atomic.Int64
+	after int64
+	mode  string
+}
+
+func (m *statefulSchemaMarshaler) MarshalJSON() ([]byte, error) {
+	if m.calls.Add(1) >= m.after {
+		switch m.mode {
+		case "error":
+			return nil, errors.New("secret-credential-do-not-log")
+		case "panic":
+			panic("secret-credential-do-not-log")
+		case "change":
+			return []byte(`{"type":"string"}`), nil
+		}
+	}
+	return []byte(`{"type":"integer","minimum":1,"maximum":9007199254740993}`), nil
+}
+
+func TestOutputSchemaSnapshot(t *testing.T) {
+	for _, mode := range []string{"error", "panic", "change"} {
+		for _, after := range []int64{2, 3} {
+			t.Run(fmt.Sprintf("%s-after-%d", mode, after), func(t *testing.T) {
+				marshaler := &statefulSchemaMarshaler{after: after, mode: mode}
+				schema := countOutputSchema()
+				schema["properties"].(map[string]any)["count"] = marshaler
+				backend := backendFunc(func(_ context.Context, request Request, _ func(Event)) (Response, error) {
+					count := request.Agent.OutputSchema["properties"].(map[string]any)["count"].(map[string]any)
+					if count["type"] != "integer" || count["maximum"] != json.Number("9007199254740993") {
+						return Response{}, errors.New("native configuration differs from initial schema snapshot")
+					}
+					count["type"] = "string"
+					return Response{Structured: json.RawMessage(request.Prompt), Accounting: testAccounting()}, nil
+				})
+				team, err := New(Options{Backend: backend, Agents: map[string]AgentConfig{"a": {Provider: Codex, OutputSchema: schema}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer team.Close()
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				a, err := team.Start(ctx, "a")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer a.Close()
+				for _, prompt := range []string{`{"count":1}`, `{"count":9007199254740993}`} {
+					h, err := a.Message(ctx, prompt)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if result, err := h.Wait(ctx); err != nil || string(result.Structured) != prompt {
+						t.Fatal(result, err)
+					}
+				}
+				if marshaler.calls.Load() != 1 {
+					t.Fatal("caller schema serialized repeatedly", marshaler.calls.Load())
+				}
+			})
+		}
+	}
+}
+
+func TestOutputSchemaDirectRuntimeSnapshot(t *testing.T) {
+	for _, provider := range []Provider{Codex, Claude} {
+		for _, mode := range []string{"error", "panic", "change"} {
+			for _, after := range []int64{2, 3} {
+				t.Run(fmt.Sprintf("%s/%s-after-%d", provider, mode, after), func(t *testing.T) {
+					marshaler := &statefulSchemaMarshaler{after: after, mode: mode}
+					schema := countOutputSchema()
+					schema["properties"].(map[string]any)["count"] = marshaler
+					expected := countOutputSchema()
+					expected["properties"].(map[string]any)["count"].(map[string]any)["maximum"] = json.Number("9007199254740993")
+					encoded, err := json.Marshal(expected)
+					if err != nil {
+						t.Fatal(err)
+					}
+					runtime := fixtureRuntime(t, provider, "FIXTURE_EXPECT_OUTPUT_SCHEMA="+string(encoded))
+					ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+					defer cancel()
+					request := Request{AgentID: "snapshot", Agent: AgentConfig{Provider: provider, OutputSchema: schema}, Prompt: "structured"}
+					if err := runtime.Start(ctx, request); err != nil {
+						t.Fatal(err)
+					}
+					defer runtime.CloseAgent(ctx, request.AgentID)
+					if _, err := runtime.Run(ctx, request, nil); err != nil {
+						t.Fatal(err)
+					}
+					count := runtime.agents[request.AgentID].config.OutputSchema["properties"].(map[string]any)["count"].(map[string]any)
+					if count["type"] != "integer" || count["maximum"] != json.Number("9007199254740993") || marshaler.calls.Load() != 1 {
+						t.Fatal("native configuration differs from initial schema snapshot", count, marshaler.calls.Load())
+					}
+				})
+			}
+		}
+	}
 }
 
 func TestStructuredOutputOutOfRangeNumbers(t *testing.T) {

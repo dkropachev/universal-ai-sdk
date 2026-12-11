@@ -17,7 +17,10 @@ var (
 	ErrDecodeStructuredOutput  = errors.New("cannot decode structured output")
 )
 
-type outputValidator struct{ schema *jsonschema.Schema }
+type outputValidator struct {
+	schema   *jsonschema.Schema
+	document map[string]any
+}
 
 type outputSchemaLoader struct{}
 
@@ -54,11 +57,13 @@ func compileOutputSchema(schema map[string]any) (output *outputValidator, err er
 	if err != nil {
 		return nil, ErrInvalidOutputSchema
 	}
-	return &outputValidator{schema: compiled}, nil
+	// Retain the normalized document as well as its compiled validator. Caller
+	// serializers must not run again when configuring or copying the agent.
+	return &outputValidator{schema: compiled, document: value.(map[string]any)}, nil
 }
 
 // copyOutputSchema preserves integer precision in schema bounds as well as
-// isolating caller-owned nested maps. All callers validate configuration first.
+// isolating nested maps. Configuration paths normalize caller input first.
 func copyOutputSchema(schema map[string]any) map[string]any {
 	if schema == nil {
 		return nil
