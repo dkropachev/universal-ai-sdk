@@ -77,6 +77,42 @@ Go MCP `tool.call` and `tool.result` events include JSON `Data` with a host-gene
 
 Common `Instructions` append developer guidance in Codex, select the coding preset plus appended instructions in Claude, and use Antigravity's advertised ACP prompt-append extension. Native loops, compaction, built-in tools and native subagents remain in their harness. Load skills through provider filesystem/plugin mechanisms. Cross-provider handoffs pass explicit text/results. A crash or uncertain interruption fails the conversation; start a new agent explicitly. Work is never replayed automatically.
 
+## Structured output
+
+Set `AgentConfig.OutputSchema` to request schema-constrained JSON for every message on that agent. The schema is copied and compiled during `New`. References resolve within the schema or the validator's bundled standard JSON Schema resources; network and file retrieval are disabled. Nil preserves ordinary text output. An empty schema object accepts any JSON value, subject to the native provider's schema restrictions.
+
+```go
+// In AgentConfig:
+OutputSchema: map[string]any{
+    "type": "object",
+    "properties": map[string]any{"summary": map[string]any{"type": "string"}},
+    "required": []string{"summary"},
+    "additionalProperties": false,
+},
+
+// After a successful message:
+result, err := team.Run(ctx, "reviewer", "Review the proposed change")
+if err != nil { return err }
+value, err := agents.DecodeStructured[struct {
+    Summary string `json:"summary"`
+}](result)
+if err != nil { return err }
+fmt.Println(value.Summary)
+```
+
+`Result.Structured` contains one locally validated JSON value, separate from `Result.Text`. It is serialized from the validated document: duplicate object members resolve to their last value, whitespace and key order may change, and numeric precision is preserved. Codex's text answer can itself be the JSON; Claude can return ordinary answer text alongside its `structured_output` result. Missing output, malformed JSON, or a schema mismatch returns `ErrInvalidStructuredOutput` and leaves `Structured` absent. Spending and text are retained, and a completed native conversation remains available for follow-ups after a local validation failure. Native execution failures and uncertain interruptions keep their existing conversation-failure behavior. Invalid schemas return `ErrInvalidOutputSchema`; decoding into an incompatible Go type returns `ErrDecodeStructuredOutput`, and decoding absent output returns `ErrNoStructuredOutput`. These errors do not echo model output values.
+
+| Backend | Native constraint | Shared JSON validation |
+|---|---|---|
+| Codex 0.172.0 | `turn/start.outputSchema` | Final answer JSON |
+| Claude Code 2.1.337 | `--json-schema` | Native `structured_output` field |
+| Antigravity CLI 1.5.28 | No reviewed schema constraint | Requested schema rejected with `ErrUnsupportedOutputSchema` before model work |
+| Custom `Backend` | Backend's responsibility | Set `Response.Structured`; the orchestrator validates it |
+
+The native providers accept their own JSON Schema subsets; local schema validity does not guarantee that a provider accepts every schema. Native refusal remains an execution error. The SDK does not emulate native schema enforcement with prompt instructions. Shared `OutputSchema` and Codex's legacy `Native.turn.outputSchema` cannot both be set. The legacy native option still returns ordinary text without the shared validation/decoding contract. Structured data is excluded from SDK diagnostics and ledger records; explicitly returned text and JSON can contain workflow data.
+
+Run `go run ./examples/structured` for an offline planner-to-reviewer JSON handoff. Its `-live -runtime .runtime` mode uses prepared Claude and Codex runtimes and consumes provider quota.
+
 ## Dollar accounting
 
 `Options.Prices` supplies a `PriceBook` keyed by provider and exact model ID. Prices are USD per million tokens, with optional category prices. A `"*"` row is an explicit fallback tariff; there are no built-in market prices.

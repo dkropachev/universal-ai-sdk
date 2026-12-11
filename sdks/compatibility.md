@@ -6,6 +6,7 @@
 | Additional instructions | Developer instructions | Coding preset + append | Advertised prompt-append extension |
 | Go tools | Authenticated HTTP MCP | Authenticated HTTP MCP | Advertised HTTP MCP |
 | Native authorization | Typed one-request decision | Typed tool decision | ACP allow-once option |
+| Structured output | Native turn output schema + local JSON validation | Native JSON schema flag + structured result validation | Requested output schema rejected before model work |
 | Usage | Cumulative token deltas | Cumulative per-model and USD deltas | Context occupancy excluded; USD deltas when reported |
 | Native headless subscription login | Device authorization | Cached login or explicitly provisioned automation token | URL/code with Linux keyring |
 

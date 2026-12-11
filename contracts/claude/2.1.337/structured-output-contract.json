@@ -1,0 +1,16 @@
+{
+  "version": "2.1.337",
+  "binarySha256": "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282",
+  "cliFlag": "--json-schema",
+  "help": "JSON Schema for structured output validation (only works with --print).",
+  "sdkWrapper": {
+    "package": "@anthropic-ai/claude-agent-sdk",
+    "version": "0.3.337",
+    "source": "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.337.tgz",
+    "option": "outputFormat: { type: 'json_schema', schema: JSONSchema }",
+    "cliMapping": "--json-schema JSON.stringify(schema)",
+    "resultField": "structured_output",
+    "resultFieldType": "optional JSON value",
+    "retryFailureSubtype": "error_max_structured_output_retries"
+  }
+}

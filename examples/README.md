@@ -6,10 +6,11 @@ The repository is a library. These `main` packages demonstrate consumers that bu
 go run ./examples/workflow
 go run ./examples/parallel
 go run ./examples/queued
+go run ./examples/structured
 go build -o ./bin/workflow ./examples/workflow
 ```
 
-Default demos are offline simulations with synthetic answers, usage and prices. The workflow plans with Claude, passes results to Codex and Antigravity concurrently, then asks Claude to synthesize the results. The queued demo owns an agent and submits a follow-up before waiting.
+Default demos are offline simulations with synthetic answers, usage and prices. The workflow plans with Claude, passes results to Codex and Antigravity concurrently, then asks Claude to synthesize the results. The queued demo owns an agent and submits a follow-up before waiting. The structured demo validates a Claude plan against JSON Schema, decodes it into a Go value, and passes the JSON to a Codex reviewer with its own output schema. Its offline backend reports no usage or prices.
 
 Install pinned native binaries and sign in explicitly:
 

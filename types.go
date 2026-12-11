@@ -38,6 +38,10 @@ type AgentConfig struct {
 	Tools        []Tool                                                           `json:"tools,omitempty"`
 	OnInput      func(ctx context.Context, question string) (string, error)       `json:"-"`
 	OnApproval   func(context.Context, ApprovalRequest) (ApprovalDecision, error) `json:"-"`
+	// OutputSchema requests native schema-constrained output for this agent's
+	// messages. Nil keeps ordinary text output. References resolve locally,
+	// including bundled standard meta-schemas; external retrieval is disabled.
+	OutputSchema map[string]any `json:"outputSchema"`
 	// Native contains options for the chosen harness only. Do not put credentials
 	// in source code; prefer the runtime environment or a secret store.
 	Native  map[string]any `json:"native,omitempty"`
@@ -53,7 +57,10 @@ type Request struct {
 
 // Response may contain accounting even when Backend.Run returns an error.
 type Response struct {
-	Text       string            `json:"text"`
+	Text string `json:"text"`
+	// Structured is the backend's JSON result, validated by the orchestrator
+	// against AgentConfig.OutputSchema before it is exposed in Result.
+	Structured json.RawMessage   `json:"structured,omitempty"`
 	Usage      json.RawMessage   `json:"usage,omitempty"`
 	Accounting *NativeAccounting `json:"accounting,omitempty"`
 }
@@ -119,7 +126,10 @@ type Result struct {
 	Agent    string   `json:"agent"`
 	Provider Provider `json:"provider"`
 	Text     string   `json:"text"`
-	Cost     Spending `json:"cost"`
+	// Structured contains one validated JSON value when OutputSchema is set.
+	// It is absent when validation fails or structured output was not requested.
+	Structured json.RawMessage `json:"structured,omitempty"`
+	Cost       Spending        `json:"cost"`
 }
 
 type Outcome struct {

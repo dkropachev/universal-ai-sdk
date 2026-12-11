@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -52,6 +53,7 @@ func TestNativeFixture(t *testing.T) {
 		}
 	}
 	var endpoint, token string
+	var outputSchema json.RawMessage
 	session := "fixture-" + fmt.Sprint(os.Getpid())
 	turns := 0
 	var initSeen bool
@@ -77,6 +79,9 @@ func TestNativeFixture(t *testing.T) {
 				}
 				initSeen = true
 				for i, arg := range args {
+					if arg == "--json-schema" && i+1 < len(args) {
+						outputSchema = json.RawMessage(args[i+1])
+					}
 					if arg == "--mcp-config" && i+1 < len(args) {
 						var config struct {
 							Servers map[string]struct {
@@ -89,6 +94,7 @@ func TestNativeFixture(t *testing.T) {
 						token = strings.TrimPrefix(config.Servers["universal"].Headers["Authorization"], "Bearer ")
 					}
 				}
+				fixtureCheckOutputSchema(outputSchema)
 				send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": str("request_id"), "response": map[string]any{}}})
 				continue
 			}
@@ -105,6 +111,11 @@ func TestNativeFixture(t *testing.T) {
 			turns++
 			send(map[string]any{"type": "system", "subtype": "init", "session_id": session})
 			text := fixturePrompt(message.Content, endpoint, token, send)
+			if outputSchema != nil && message.Content == "structured-missing" {
+				// Valid JSON in ordinary text cannot substitute for a missing native
+				// structured_output field.
+				text = `{"count":999}`
+			}
 			if message.Content == "approval" {
 				send(map[string]any{"type": "control_request", "request_id": "approval", "request": map[string]any{"subtype": "can_use_tool", "tool_name": "Bash", "input": map[string]any{"command": "echo test"}}})
 				// A keepalive while the host is answering verifies the continuous reader.
@@ -114,7 +125,13 @@ func TestNativeFixture(t *testing.T) {
 				data, _ := json.Marshal(response)
 				text = string(data)
 			}
-			send(map[string]any{"type": "result", "subtype": "success", "session_id": session, "parent_tool_use_id": nil, "result": text, "total_cost_usd": float64(turns) * .01, "modelUsage": map[string]any{"test": map[string]any{"inputTokens": 100 * turns, "outputTokens": 20 * turns, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0}}})
+			result := map[string]any{"type": "result", "subtype": "success", "session_id": session, "parent_tool_use_id": nil, "result": text, "total_cost_usd": float64(turns) * .01, "modelUsage": map[string]any{"test": map[string]any{"inputTokens": 100 * turns, "outputTokens": 20 * turns, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0}}}
+			if outputSchema != nil {
+				if structured := fixtureStructuredOutput(message.Content, turns); structured != nil {
+					result["structured_output"] = structured
+				}
+			}
+			send(result)
 			continue
 		}
 		switch method {
@@ -191,6 +208,8 @@ func TestNativeFixture(t *testing.T) {
 			turn := fmt.Sprintf("turn-%d", turns)
 			var prompt string
 			if p == Codex {
+				outputSchema = params["outputSchema"]
+				fixtureCheckOutputSchema(outputSchema)
 				var input []struct {
 					Text string `json:"text"`
 				}
@@ -231,6 +250,12 @@ func TestNativeFixture(t *testing.T) {
 				continue
 			}
 			if p == Codex {
+				if outputSchema != nil {
+					text = string(fixtureStructuredOutput(prompt, turns))
+					if prompt == "structured-malformed" {
+						text = `{"secret-credential-do-not-log":`
+					}
+				}
 				notify("thread/tokenUsage/updated", map[string]any{"threadId": session, "tokenUsage": map[string]any{"total": map[string]any{"inputTokens": 100 * turns, "cachedInputTokens": 10 * turns, "outputTokens": 20 * turns}, "last": map[string]any{"inputTokens": 1}}})
 				notify("item/completed", map[string]any{"threadId": session, "turnId": turn, "item": map[string]any{"type": "agentMessage", "text": text, "phase": "final_answer"}})
 				notify("turn/completed", map[string]any{"threadId": session, "turn": map[string]any{"id": turn, "status": "completed"}})
@@ -247,6 +272,81 @@ func TestNativeFixture(t *testing.T) {
 	}
 }
 
+func fixtureCheckOutputSchema(raw json.RawMessage) {
+	if expected := os.Getenv("FIXTURE_EXPECT_OUTPUT_SCHEMA"); expected != "" {
+		var values [2]any
+		for i, data := range [][]byte{raw, []byte(expected)} {
+			decoder := json.NewDecoder(bytes.NewReader(data))
+			decoder.UseNumber()
+			if decoder.Decode(&values[i]) != nil || decoder.Decode(new(any)) != io.EOF {
+				os.Exit(8)
+			}
+		}
+		actualJSON, _ := json.Marshal(values[0])
+		expectedJSON, _ := json.Marshal(values[1])
+		if !bytes.Equal(actualJSON, expectedJSON) {
+			os.Exit(8)
+		}
+	}
+}
+
+func TestNativeFixtureOutputSchemaPrecision(t *testing.T) {
+	executable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range []Provider{Codex, Claude} {
+		for _, bound := range []string{"9007199254740993", "9007199254740992"} {
+			t.Run(string(provider)+"/"+bound, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				// Feed raw provider input to the subprocess, independently of the
+				// SDK's schema serialization. Adjacent integers must not compare equal.
+				wireSchema := `{"maximum":` + bound + `, "type":"number"}`
+				args := []string{"-test.run=^TestNativeFixture$", "--"}
+				input := "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n" +
+					`{"jsonrpc":"2.0","id":2,"method":"turn/start","params":{"input":[{"type":"text","text":"structured"}],"outputSchema":` + wireSchema + "}}\n"
+				if provider == Claude {
+					args = append(args, "--json-schema", wireSchema)
+					input = "{\"type\":\"control_request\",\"request_id\":\"1\",\"request\":{\"subtype\":\"initialize\"}}\n"
+				}
+				cmd := exec.CommandContext(ctx, executable, args...)
+				cmd.Env = append(os.Environ(), "UNIVERSAL_NATIVE_FIXTURE=1", "FIXTURE_PROVIDER="+string(provider), `FIXTURE_EXPECT_OUTPUT_SCHEMA={"type":"number","maximum":9007199254740993}`)
+				cmd.Stdin = strings.NewReader(input)
+				err := cmd.Run()
+				if ctx.Err() != nil {
+					t.Fatal("fixture did not complete", ctx.Err())
+				}
+				if bound == "9007199254740993" {
+					if err != nil {
+						t.Fatal("fixture rejected the exact bound", err)
+					}
+				} else {
+					var exit *exec.ExitError
+					if !errors.As(err, &exit) || exit.ExitCode() != 8 {
+						t.Fatal("fixture did not reject an adjacent wire bound with its schema mismatch status", err)
+					}
+				}
+			})
+		}
+	}
+}
+
+func fixtureStructuredOutput(prompt string, turns int) json.RawMessage {
+	switch prompt {
+	case "structured-invalid":
+		return json.RawMessage(`{"count":"secret-credential-do-not-log"}`)
+	case "structured-out-of-range":
+		return json.RawMessage(`{"count":1e9999999999}`)
+	case "structured-missing":
+		return nil
+	case "structured-null":
+		return json.RawMessage(`null`)
+	default:
+		return json.RawMessage(fmt.Sprintf(`{"count":%d}`, turns))
+	}
+}
+
 func fixturePrompt(prompt, endpoint, token string, send func(any)) string {
 	switch prompt {
 	case "hang":
@@ -257,7 +357,7 @@ func fixturePrompt(prompt, endpoint, token string, send func(any)) string {
 	case "crash":
 		fmt.Fprintln(os.Stderr, "secret-credential-do-not-log")
 		os.Exit(7)
-	case "tool", "input", "invalid-tool":
+	case "tool", "input", "invalid-tool", "structured-cancel":
 		name := "add"
 		args := `{"a":20,"b":22}`
 		if prompt == "input" {
@@ -267,6 +367,10 @@ func fixturePrompt(prompt, endpoint, token string, send func(any)) string {
 		if prompt == "invalid-tool" {
 			args = `{"a":"bad","b":22}`
 		}
+		if prompt == "structured-cancel" {
+			name = "native_started"
+			args = `{}`
+		}
 		request, _ := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":`+args+`}}`))
 		request.Header.Set("Authorization", "Bearer "+token)
 		response, err := http.DefaultClient.Do(request)
@@ -275,6 +379,11 @@ func fixturePrompt(prompt, endpoint, token string, send func(any)) string {
 		}
 		defer response.Body.Close()
 		body, _ := io.ReadAll(response.Body)
+		if prompt == "structured-cancel" {
+			// The host observes this native request before canceling. No usage
+			// counters or model result have been emitted when cancellation occurs.
+			time.Sleep(time.Hour)
+		}
 		var value struct {
 			Result struct {
 				Content []struct {

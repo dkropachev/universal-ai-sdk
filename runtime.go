@@ -145,7 +145,14 @@ func (r *SDKRuntime) Start(ctx context.Context, request Request) error {
 	if request.AgentID == "" {
 		return errors.New("logical AgentID is required")
 	}
-	if err := validateNative(request.Agent); err != nil {
+	output, err := compileOutputSchema(request.Agent.OutputSchema)
+	if err != nil {
+		return err
+	}
+	if output != nil {
+		request.Agent.OutputSchema = output.document
+	}
+	if err := validateNativeOptions(request.Agent); err != nil {
 		return err
 	}
 	// Initialization is serialized; model work across agents remains concurrent.
