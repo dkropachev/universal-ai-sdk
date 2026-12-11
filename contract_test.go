@@ -46,6 +46,7 @@ func TestOfficialNativeInitializers(t *testing.T) {
 				// The pinned CLI accepts schema constraints alongside bidirectional
 				// stream-json initialization, without submitting a model turn.
 				n.config.OutputSchema = countOutputSchema()
+				n.config.StreamOutput = true
 			}
 			n.conn, err = openConnection(path, n.arguments(env), env, root, p != Claude, 0, n.callback)
 			if err != nil {

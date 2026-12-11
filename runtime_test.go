@@ -45,6 +45,9 @@ func TestNativeFixture(t *testing.T) {
 		fmt.Println(`{"loggedIn":true,"authMethod":"oauth_token"}`)
 		return
 	}
+	if expected := os.Getenv("FIXTURE_EXPECT_PARTIAL"); expected != "" && p == Claude && contains(args, "--include-partial-messages") != (expected == "1") {
+		os.Exit(9)
+	}
 	decoder := json.NewDecoder(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)
 	send := func(v any) {
@@ -110,6 +113,9 @@ func TestNativeFixture(t *testing.T) {
 			_ = json.Unmarshal(f["message"], &message)
 			turns++
 			send(map[string]any{"type": "system", "subtype": "init", "session_id": session})
+			if fixtureStream(p, message.Content, session, "", send, reply) {
+				continue
+			}
 			text := fixturePrompt(message.Content, endpoint, token, send)
 			if outputSchema != nil && message.Content == "structured-missing" {
 				// Valid JSON in ordinary text cannot substitute for a missing native
@@ -222,6 +228,9 @@ func TestNativeFixture(t *testing.T) {
 				}
 				_ = json.Unmarshal(params["prompt"], &input)
 				prompt = input[0].Text
+			}
+			if fixtureStream(p, prompt, session, turn, send, reply) {
+				continue
 			}
 			text := fixturePrompt(prompt, endpoint, token, send)
 			if prompt == "identity" {

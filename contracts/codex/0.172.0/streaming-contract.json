@@ -1,0 +1,26 @@
+{
+  "version": "0.172.0",
+  "source": "codex app-server generate-json-schema from the checksum-pinned official release",
+  "documentation": "https://learn.chatgpt.com/docs/app-server",
+  "methods": {
+    "item/agentMessage/delta": "AgentMessageDeltaNotification.json",
+    "item/mcpToolCall/progress": "McpToolCallProgressNotification.json",
+    "item/started": {
+      "schema": "ItemStartedNotification.json",
+      "schemaSha256": "9b10a841b41b8026e594cf982e1562b5909016e0bde8ff6495d220f4e9841a6b",
+      "required": ["threadId", "turnId", "item", "startedAtMs"]
+    },
+    "item/completed": {
+      "schema": "ItemCompletedNotification.json",
+      "schemaSha256": "014920e27bd4b0d96bb63b1341251fd90b8f1708d865b3894fe3dfd6f0a83385",
+      "required": ["threadId", "turnId", "item", "completedAtMs"]
+    }
+  },
+  "agentMessage": {
+    "identity": "item.id",
+    "text": "item.text on completion replaces deltas for that item",
+    "phase": ["commentary", "partial_answer", "final_answer", null]
+  },
+  "progressItemTypes": ["commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch", "contextCompaction"],
+  "excluded": ["command arguments", "paths", "tool arguments", "tool results", "raw errors", "free-form MCP progress.message", "reasoning"]
+}

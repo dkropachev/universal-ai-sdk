@@ -236,19 +236,37 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	if emit == nil {
 		emit = func(Event) {}
 	}
-	n.tools.begin(ctx, emit)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	// Only opted-in native content uses asynchronous delivery. Lifecycle and Go
+	// tool callbacks retain their existing contract. A failed delivery poisons
+	// this native instance below, so queued turns cannot create more workers.
+	nativeEmit := func(Event) {}
+	var delivery *streamDelivery
+	if n.config.StreamOutput {
+		delivery = newStreamDelivery(runCtx, cancel, emit)
+		nativeEmit = delivery.send
+	}
+	n.tools.begin(runCtx, emit)
 	defer n.tools.end()
-	stop := context.AfterFunc(ctx, n.conn.close)
+	stop := context.AfterFunc(runCtx, n.conn.close)
 	defer stop()
 	var response Response
 	var err error
 	switch n.config.Provider {
 	case Codex:
-		response, err = n.runCodex(ctx, request.Prompt, emit)
+		response, err = n.runCodex(runCtx, request.Prompt, nativeEmit)
 	case Claude:
-		response, err = n.runClaude(ctx, request.Prompt, emit)
+		response, err = n.runClaude(runCtx, request.Prompt, nativeEmit)
 	case Antigravity:
-		response, err = n.runAntigravity(ctx, request.Prompt, emit)
+		response, err = n.runAntigravity(runCtx, request.Prompt, nativeEmit)
+	}
+	if delivery != nil {
+		// Native failure must also release completion from a blocked callback.
+		if err != nil {
+			cancel()
+		}
+		err = errors.Join(err, delivery.finish())
 	}
 	if ctx.Err() != nil {
 		err = errors.Join(err, ctx.Err())

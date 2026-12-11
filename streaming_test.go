@@ -1,0 +1,489 @@
+package agents
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+// These frames use the reviewed native contracts; secret fields deliberately
+// exercise the public event allowlist. The fixture runs in a native subprocess.
+func fixtureStream(p Provider, prompt, session, turn string, send func(any), reply func(any)) bool {
+	if !strings.HasPrefix(prompt, "stream-") {
+		return false
+	}
+	notify := func(method string, params any) {
+		send(map[string]any{"jsonrpc": "2.0", "method": method, "params": params})
+	}
+	delta := func(text string) {}
+	complete := func() {}
+	fail := prompt == "stream-fail"
+	switch p {
+	case Codex:
+		frame := func(method string, fields map[string]any) {
+			fields["threadId"] = session
+			fields["turnId"] = turn
+			notify(method, fields)
+		}
+		notify("thread/tokenUsage/updated", map[string]any{"threadId": session, "tokenUsage": map[string]any{"total": map[string]any{"inputTokens": 100, "outputTokens": 20}}})
+		notify("item/agentMessage/delta", map[string]any{"threadId": "foreign", "turnId": turn, "itemId": "foreign", "delta": "secret-foreign"})
+		frame("item/started", map[string]any{"item": map[string]any{"type": "agentMessage", "id": "native-preamble", "phase": "commentary"}})
+		frame("item/agentMessage/delta", map[string]any{"itemId": "native-preamble", "delta": "Working"})
+		frame("item/completed", map[string]any{"item": map[string]any{"type": "agentMessage", "id": "native-preamble", "phase": "commentary", "text": "Working"}})
+		frame("item/started", map[string]any{"item": map[string]any{"type": "agentMessage", "id": "native-message", "phase": "final_answer"}})
+		delta = func(text string) {
+			frame("item/agentMessage/delta", map[string]any{"itemId": "native-message", "delta": text})
+		}
+		frame("item/started", map[string]any{"item": map[string]any{"type": "mcpToolCall", "id": "native-tool", "arguments": "secret-input", "server": "secret-server"}})
+		frame("item/mcpToolCall/progress", map[string]any{"itemId": "native-tool", "message": "secret-progress"})
+		frame("item/completed", map[string]any{"item": map[string]any{"type": "mcpToolCall", "id": "native-tool", "status": "completed", "result": "secret-output"}})
+		complete = func() {
+			if !fail {
+				frame("item/completed", map[string]any{"item": map[string]any{"type": "agentMessage", "id": "native-message", "text": "Hello!", "phase": "final_answer"}})
+				frame("item/agentMessage/delta", map[string]any{"itemId": "native-message", "delta": "secret-late"})
+			}
+			status := "completed"
+			if fail {
+				status = "failed"
+			}
+			notify("turn/completed", map[string]any{"threadId": session, "turn": map[string]any{"id": turn, "status": status, "error": "secret-error"}})
+		}
+	case Claude:
+		frame := func(v map[string]any) { v["session_id"] = session; v["parent_tool_use_id"] = nil; send(v) }
+		event := func(v map[string]any) {
+			frame(map[string]any{"type": "stream_event", "uuid": "secret-frame", "event": v})
+		}
+		// A separate message verifies that consumers preserve message identity.
+		event(map[string]any{"type": "message_start", "message": map[string]any{"id": "native-preamble"}})
+		event(map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
+		event(map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": "Working"}})
+		frame(map[string]any{"type": "assistant", "message": map[string]any{"id": "native-preamble", "content": []any{map[string]any{"type": "text", "text": "Working"}}}})
+		frame(map[string]any{"type": "user", "message": map[string]any{"content": "replayed prompt"}})
+		frame(map[string]any{"type": "assistant", "message": map[string]any{"id": "native-tool-message", "content": []any{map[string]any{"type": "tool_use", "id": "native-tool", "input": "secret-input", "name": "secret-name"}}}})
+		frame(map[string]any{"type": "tool_progress", "tool_use_id": "native-tool", "tool_name": "secret-name", "elapsed_time_seconds": 1})
+		frame(map[string]any{"type": "user", "message": map[string]any{"content": []any{map[string]any{"type": "tool_result", "tool_use_id": "native-tool", "content": "secret-output"}}}})
+		event(map[string]any{"type": "message_start", "message": map[string]any{"id": "native-message"}})
+		event(map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "thinking", "thinking": "secret-thinking"}})
+		event(map[string]any{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "thinking_delta", "thinking": "secret-thinking"}})
+		event(map[string]any{"type": "content_block_start", "index": 1, "content_block": map[string]any{"type": "text", "text": ""}})
+		delta = func(text string) {
+			event(map[string]any{"type": "content_block_delta", "index": 1, "delta": map[string]any{"type": "text_delta", "text": text}})
+		}
+		send(map[string]any{"type": "assistant", "session_id": session, "parent_tool_use_id": "subagent", "message": map[string]any{"id": "foreign", "content": []any{map[string]any{"type": "text", "text": "secret-subagent"}}}})
+		complete = func() {
+			status := "success"
+			text := "Hello!"
+			if fail {
+				status = "error_during_execution"
+				text = ""
+			} else {
+				frame(map[string]any{"type": "assistant", "message": map[string]any{"id": "native-message", "content": []any{map[string]any{"type": "text", "text": "Hello!"}}}})
+			}
+			frame(map[string]any{"type": "result", "subtype": status, "is_error": fail, "result": text, "errors": []string{"secret-error"}, "total_cost_usd": 0.01})
+		}
+	case Antigravity:
+		update := func(v map[string]any) { notify("session/update", map[string]any{"sessionId": session, "update": v}) }
+		notify("session/update", map[string]any{"sessionId": "foreign", "update": map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": "secret-foreign"}}})
+		update(map[string]any{"sessionUpdate": "tool_call", "toolCallId": "native-tool", "kind": "execute", "status": "pending", "title": "secret-title", "rawInput": "secret-input"})
+		update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "native-tool", "status": "in_progress"})
+		update(map[string]any{"sessionUpdate": "tool_call_update", "toolCallId": "native-tool", "status": "completed", "rawOutput": "secret-output"})
+		update(map[string]any{"sessionUpdate": "usage_update", "cost": map[string]any{"currency": "USD", "amount": 0.02}})
+		delta = func(text string) {
+			update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": map[string]any{"type": "text", "text": text}})
+		}
+		complete = func() {
+			stop := "end_turn"
+			if fail {
+				stop = "cancelled"
+			} else {
+				delta("!")
+			}
+			reply(map[string]any{"stopReason": stop})
+		}
+	}
+	delta("Hel")
+	if marker := os.Getenv("FIXTURE_STREAM_RELEASE"); marker != "" {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if _, err := os.Stat(marker); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				os.Exit(10)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if prompt == "stream-hang" {
+		time.Sleep(time.Hour)
+		os.Exit(0)
+	}
+	if prompt == "stream-overflow" {
+		delta(strings.Repeat("x", streamByteLimit+1))
+		time.Sleep(time.Hour)
+		os.Exit(0)
+	}
+	delta("lo")
+	complete()
+	return true
+}
+
+func streamingTeam(t *testing.T, p Provider, enabled bool, onEvent func(Event), extra ...string) *Orchestrator {
+	t.Helper()
+	flag := "0"
+	if enabled {
+		flag = "1"
+	}
+	rt := fixtureRuntime(t, p, append([]string{"FIXTURE_EXPECT_PARTIAL=" + flag}, extra...)...)
+	config := AgentConfig{Provider: p, Model: "test", StreamOutput: enabled}
+	if p == Antigravity {
+		config.Billing = API
+		rt.Env = append(rt.Env, "GEMINI_API_KEY=fixture")
+	}
+	team, err := New(Options{Backend: rt, Agents: map[string]AgentConfig{"a": config}, OnEvent: onEvent})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { team.Close() })
+	return team
+}
+
+func TestNativeStreaming(t *testing.T) {
+	for _, p := range []Provider{Codex, Claude, Antigravity} {
+		for _, enabled := range []bool{false, true} {
+			name := string(p)
+			if enabled {
+				name += "/enabled"
+			} else {
+				name += "/default"
+			}
+			t.Run(name, func(t *testing.T) {
+				var mu sync.Mutex
+				var events []Event
+				team := streamingTeam(t, p, enabled, func(e Event) { mu.Lock(); events = append(events, e); mu.Unlock() })
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				a, err := team.Start(ctx, "a")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer a.Close()
+				h, err := a.Message(ctx, "stream-ok")
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := h.Wait(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result.Text != "Hello!" {
+					t.Fatalf("final answer %q", result.Text)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				states := map[string]map[int]string{}
+				deltas, snapshots, progress := 0, 0, 0
+				var toolID string
+				terminal := false
+				for _, e := range events {
+					if e.Type == "task.completed" {
+						terminal = true
+					}
+					if e.Type != EventOutputDelta && e.Type != EventOutputMessage && e.Type != EventNativeProgress {
+						continue
+					}
+					if terminal {
+						t.Fatal("stream event delivered after successful task completion")
+					}
+					if !enabled {
+						t.Fatalf("stream event without opt-in: %s", e.Type)
+					}
+					if e.TaskID != result.TaskID || e.Agent != "a" || e.Provider != p {
+						t.Fatalf("bad correlation: %+v", e)
+					}
+					if strings.Contains(string(e.Data), "secret") || strings.Contains(string(e.Data), "native-") {
+						t.Fatalf("native metadata escaped: %s", e.Data)
+					}
+					if e.Type == EventNativeProgress {
+						var v NativeProgressEvent
+						if err := json.Unmarshal(e.Data, &v); err != nil {
+							t.Fatal(err)
+						}
+						if v.ID == "" || (toolID != "" && toolID != v.ID) {
+							t.Fatalf("operation identity: %+v", v)
+						}
+						toolID = v.ID
+						if progress >= 3 {
+							t.Fatal("extra progress event")
+						}
+						wantStatus := []string{"started", "running", "completed"}[progress]
+						wantKind := "tool"
+						if p == Codex {
+							wantKind = "mcp_tool"
+						} else if p == Antigravity {
+							wantKind = "execute"
+						}
+						if v.Status != wantStatus || v.Kind != wantKind {
+							t.Fatalf("progress metadata: %+v", v)
+						}
+						progress++
+						continue
+					}
+					var v OutputEvent
+					if err := json.Unmarshal(e.Data, &v); err != nil {
+						t.Fatal(err)
+					}
+					if v.MessageID == "" {
+						t.Fatal("missing message identity")
+					}
+					if states[v.MessageID] == nil {
+						states[v.MessageID] = map[int]string{}
+					}
+					if e.Type == EventOutputDelta {
+						states[v.MessageID][v.BlockIndex] += v.Text
+						deltas++
+					} else {
+						states[v.MessageID][v.BlockIndex] = v.Text
+						snapshots++
+					}
+				}
+				if !terminal {
+					t.Fatal("missing successful completion")
+				}
+				if enabled {
+					found := false
+					for _, blocks := range states {
+						for _, text := range blocks {
+							if text == "Hello!" {
+								found = true
+							}
+						}
+					}
+					if !found || deltas < 2 || snapshots < 1 || progress != 3 {
+						t.Fatalf("stream states=%v counts=%d/%d/%d", states, deltas, snapshots, progress)
+					}
+					if (p == Claude || p == Codex) && len(states) != 2 {
+						t.Fatalf("message count %d", len(states))
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestNativeStreamingPartialFailure(t *testing.T) {
+	for _, p := range []Provider{Codex, Claude, Antigravity} {
+		t.Run(string(p), func(t *testing.T) {
+			team := streamingTeam(t, p, true, nil)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			a, err := team.Start(ctx, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Close()
+			h, err := a.Message(ctx, "stream-fail")
+			if err != nil {
+				t.Fatal(err)
+			}
+			r, err := h.Wait(ctx)
+			if err == nil || r.Text != "Hello" {
+				t.Fatalf("partial result %+v, %v", r, err)
+			}
+			if (p == Claude || p == Antigravity) && r.Cost.ReportedUSD == nil {
+				t.Fatal("partial spending lost")
+			}
+			if strings.Contains(err.Error(), "secret") {
+				t.Fatal("raw error escaped")
+			}
+		})
+	}
+}
+
+func TestNativeStreamingBlockedCancellation(t *testing.T) {
+	for _, p := range []Provider{Codex, Claude, Antigravity} {
+		t.Run(string(p), func(t *testing.T) {
+			entered, release := make(chan struct{}), make(chan struct{})
+			var once sync.Once
+			team := streamingTeam(t, p, true, func(e Event) {
+				if e.Type == EventOutputDelta {
+					once.Do(func() { close(entered) })
+					<-release
+				}
+			})
+			// Release before cleanup waits for the callback. Every wait below is bounded.
+			defer close(release)
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			a, err := team.Start(ctx, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Close()
+			taskCtx, stop := context.WithCancel(ctx)
+			defer stop()
+			h, err := a.Message(taskCtx, "stream-hang")
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-entered:
+			case <-ctx.Done():
+				t.Fatal("native output never started")
+			}
+			stop()
+			waitCtx, done := context.WithTimeout(context.Background(), 2*time.Second)
+			defer done()
+			_, err = h.Wait(waitCtx)
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("cancel: %v", err)
+			}
+			// A failed native instance rejects followups before allocating another worker,
+			// even while its first callback is still blocked.
+			for i := 0; i < 3; i++ {
+				next, err := a.Message(waitCtx, "stream-ok")
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = next.Wait(waitCtx)
+				if err == nil || errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("followup: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestNativeStreamingDeliveryFailures(t *testing.T) {
+	for _, scenario := range []string{"overflow", "panic"} {
+		t.Run(scenario, func(t *testing.T) {
+			team := streamingTeam(t, Codex, true, func(e Event) {
+				if scenario == "panic" && e.Type == EventOutputDelta {
+					panic("secret-panic")
+				}
+			})
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			a, err := team.Start(ctx, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Close()
+			prompt := "stream-ok"
+			want := ErrStreamHandler
+			if scenario == "overflow" {
+				prompt = "stream-overflow"
+				want = ErrStreamBackpressure
+			}
+			h, err := a.Message(ctx, prompt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = h.Wait(ctx)
+			if !errors.Is(err, want) {
+				t.Fatalf("got %v, want %v", err, want)
+			}
+			if strings.Contains(err.Error(), "secret") {
+				t.Fatal("callback panic escaped")
+			}
+		})
+	}
+}
+
+func TestStreamDeliveryCountBound(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	d := newStreamDelivery(ctx, cancel, func(Event) { close(entered); <-release })
+	defer close(release)
+	d.send(Event{})
+	select {
+	case <-entered:
+	case <-time.After(time.Second):
+		t.Fatal("delivery never started")
+	}
+	for i := 0; i < streamEventLimit+1; i++ {
+		d.send(Event{})
+	}
+	if err := d.finish(); !errors.Is(err, ErrStreamBackpressure) {
+		t.Fatalf("count bound: %v", err)
+	}
+}
+
+func TestStreamingPreservesStructuredFollowups(t *testing.T) {
+	for _, p := range []Provider{Codex, Claude} {
+		t.Run(string(p), func(t *testing.T) {
+			rt := fixtureRuntime(t, p, "FIXTURE_EXPECT_PARTIAL=1")
+			team, err := New(Options{Backend: rt, Agents: map[string]AgentConfig{"a": {Provider: p, Model: "test", StreamOutput: true, OutputSchema: countOutputSchema()}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer team.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			a, err := team.Start(ctx, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer a.Close()
+			for i := 1; i <= 2; i++ {
+				h, err := a.Message(ctx, "structured")
+				if err != nil {
+					t.Fatal(err)
+				}
+				r, err := h.Wait(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				v, err := DecodeStructured[struct {
+					Count int `json:"count"`
+				}](r)
+				if err != nil || v.Count != i {
+					t.Fatalf("structured followup: %+v, %v", v, err)
+				}
+			}
+		})
+	}
+}
+
+func TestNativeFailureDoesNotWaitForBlockedDelivery(t *testing.T) {
+	marker := t.TempDir() + "/started"
+	entered, release := make(chan error, 1), make(chan struct{})
+	team := streamingTeam(t, Codex, true, func(e Event) {
+		if e.Type == EventOutputDelta {
+			entered <- os.WriteFile(marker, []byte("ready"), 0600)
+			<-release
+		}
+	}, "FIXTURE_STREAM_RELEASE="+marker)
+	defer close(release)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	a, err := team.Start(ctx, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	h, err := a.Message(ctx, "stream-fail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-entered:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-ctx.Done():
+		t.Fatal("native output never entered callback")
+	}
+	waitCtx, stop := context.WithTimeout(context.Background(), time.Second)
+	defer stop()
+	r, err := h.Wait(waitCtx)
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || r.Text != "Hello" {
+		t.Fatalf("native failure with blocked delivery: %q, %v", r.Text, err)
+	}
+}

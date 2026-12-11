@@ -105,6 +105,8 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 }
 func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit func(Event)) (Response, error) {
 	var response Response
+	output := newNativeOutput(emit)
+	operationKinds := make(map[string]string)
 	// ACP returns the prompt result only after the streamed session/update frames.
 	// Keep consuming those frames while the RPC is pending.
 	type result struct {
@@ -128,8 +130,11 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit fu
 		var p struct {
 			SessionID string `json:"sessionId"`
 			Update    struct {
-				Kind    string `json:"sessionUpdate"`
-				Content struct {
+				Kind       string `json:"sessionUpdate"`
+				ToolCallID string `json:"toolCallId"`
+				ToolKind   string `json:"kind"`
+				Status     string `json:"status"`
+				Content    struct {
 					Type string `json:"type"`
 					Text string `json:"text"`
 				} `json:"content"`
@@ -149,6 +154,22 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit fu
 		case "agent_message_chunk":
 			if p.Update.Content.Type == "text" {
 				response.Text += p.Update.Content.Text
+				if n.config.StreamOutput {
+					output.output(EventOutputDelta, "answer", 0, p.Update.Content.Text, "")
+				}
+			}
+		case "tool_call", "tool_call_update":
+			if n.config.StreamOutput && p.Update.ToolCallID != "" {
+				kind := operationKinds[p.Update.ToolCallID]
+				if p.Update.ToolKind != "" || kind == "" {
+					kind = acpProgressKind(p.Update.ToolKind)
+					operationKinds[p.Update.ToolCallID] = kind
+				}
+				status := p.Update.Status
+				if status == "" && p.Update.Kind == "tool_call" {
+					status = "pending"
+				}
+				output.progress(p.Update.ToolCallID, kind, progressStatus(status))
 			}
 		case "usage_update":
 			// ACP used/size are context occupancy, never billable input/output tokens.
@@ -187,9 +208,21 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit fu
 					if ended.value.StopReason != "end_turn" {
 						return response, errors.New("Antigravity prompt did not complete normally")
 					}
+					if n.config.StreamOutput {
+						output.output(EventOutputMessage, "answer", 0, response.Text, "")
+					}
 					return response, nil
 				}
 			}
 		}
+	}
+}
+
+func acpProgressKind(kind string) string {
+	switch kind {
+	case "read", "edit", "delete", "move", "search", "execute", "fetch", "switch_mode", "other":
+		return kind
+	default:
+		return "tool"
 	}
 }

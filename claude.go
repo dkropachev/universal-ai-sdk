@@ -18,6 +18,7 @@ func (n *nativeAgent) initClaude(ctx context.Context) error {
 }
 func (n *nativeAgent) runClaude(ctx context.Context, prompt string, emit func(Event)) (Response, error) {
 	var response Response
+	output := newClaudeOutput(emit)
 	if err := n.conn.send(map[string]any{"type": "user", "session_id": n.conversation, "parent_tool_use_id": nil, "message": map[string]any{"role": "user", "content": prompt}}); err != nil {
 		return response, err
 	}
@@ -53,12 +54,23 @@ func (n *nativeAgent) runClaude(ctx context.Context, prompt string, emit func(Ev
 				}
 				n.conversation = p.SessionID
 			}
+			if n.config.StreamOutput && p.ParentToolUseID == nil && p.SessionID == n.conversation && p.Type != "result" {
+				text, updated, err := output.consume(f.raw)
+				if err != nil {
+					return response, errors.New("malformed Claude output event")
+				}
+				if updated {
+					response.Text = text
+				}
+			}
 			if p.Type == "result" && p.ParentToolUseID == nil {
 				if p.SessionID == "" || (n.conversation != "" && p.SessionID != n.conversation) {
 					return response, errors.New("Claude result conversation mismatch")
 				}
 				n.conversation = p.SessionID
-				response.Text = p.Result
+				if p.Result != "" || (!p.IsError && p.Subtype == "success") {
+					response.Text = p.Result
+				}
 				if n.config.OutputSchema != nil {
 					response.Structured = p.Structured
 				}

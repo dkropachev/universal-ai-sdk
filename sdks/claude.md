@@ -1,5 +1,7 @@
 # Claude Code binding
 
+`AgentConfig.StreamOutput` adds `--include-partial-messages`. The matching official Agent SDK 0.3.337 defines the `stream_event` wrapper and complete `assistant` blocks. Text deltas use the native message ID and content-block index internally; public IDs are host-generated. Complete blocks replace partial text. Main-conversation output is selected by session and `parent_tool_use_id`; thinking and subagent content are excluded. Tool starts, progress heartbeats and tool-result completion emit metadata only. Block-stop marks generated input completion, not tool execution completion. See `contracts/claude/2.1.337/streaming-contract.json` for the reviewed package and flag contract.
+
 The Go adapter controls unmodified **Claude Code 2.1.337**, using bidirectional SDK stream-json over stdio. It retains one process per agent and submits sequential native user messages. Native tools, context management, compaction, subagents, skills and filesystem/plugin discovery remain in Claude Code.
 
 Claude's default SDK prompt is minimal. The adapter explicitly uses the SDK mapping for `{type: "preset", preset: "claude_code", append: Instructions}`: omit `systemPrompt` from initialization and supply `appendSystemPrompt`. An empty `systemPrompt` would instead select the minimal prompt. This mapping was checked against the native initializer and the official SDK wrapper. See [official system-prompt documentation](https://code.claude.com/docs/en/agent-sdk/modifying-system-prompts).

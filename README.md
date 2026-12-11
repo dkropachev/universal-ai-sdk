@@ -77,6 +77,32 @@ Go MCP `tool.call` and `tool.result` events include JSON `Data` with a host-gene
 
 Common `Instructions` append developer guidance in Codex, select the coding preset plus appended instructions in Claude, and use Antigravity's advertised ACP prompt-append extension. Native loops, compaction, built-in tools and native subagents remain in their harness. Load skills through provider filesystem/plugin mechanisms. Cross-provider handoffs pass explicit text/results. A crash or uncertain interruption fails the conversation; start a new agent explicitly. Work is never replayed automatically.
 
+## Streaming output and native progress
+
+Set `AgentConfig.StreamOutput: true` to receive native content through `Options.OnEvent`. The default emits no model content. Treat these opt-in events as an explicit content surface: model-authored text can repeat prompt secrets or tool results. Apply your own storage and display policy.
+
+| Event type | JSON `Data` | Consumer action |
+|---|---|---|
+| `output.delta` | `OutputEvent`: `messageId`, `blockIndex`, `text`, `phase` | Append text to this message block |
+| `output.message` | Same fields | Replace this block with the authoritative snapshot |
+| `native.progress` | `NativeProgressEvent`: `id`, `kind`, `status` | Update the native operation's metadata |
+
+Every event carries the existing task ID, agent name and provider. Message and operation IDs are host-generated, scoped to the task, and never native conversation IDs. Keep state by task, message and block; do not append a snapshot to accumulated deltas. Blocks are zero-based. Phases are `unknown`, `commentary`, `partial_answer` or `final_answer` when supplied by the provider. Multiple messages can belong to one task. `Wait` and `Result.Text` remain authoritative for the whole task; progress completion does not mean the task completed. Streaming also works with `OutputSchema`, but partial text is not validated JSON; only `Result.Structured` is validated.
+
+| Pinned backend | Text events | Native progress |
+|---|---|---|
+| Codex 0.172.0 | Agent-message deltas and completed snapshots; native phases when available | Command, file change, MCP/dynamic tool, web search and compaction item lifecycle; MCP progress heartbeat |
+| Claude Code 2.1.337 | Main-conversation text deltas and complete blocks, using `--include-partial-messages`; message/block identity retained | Tool starts, tool-progress heartbeats, and tool-result completion/failure; subagent content excluded |
+| Antigravity CLI 1.5.28 | ACP text chunks; one synthetic message per task with a snapshot at successful completion | ACP tool-call and tool-call-update kind/status metadata |
+
+Progress statuses normalize to `started`, `running`, `completed`, `failed`, `denied` or `unknown`. Kinds use a fixed allowlist: Codex `command`, `file_change`, `mcp_tool`, `tool`, `web_search`, `compaction`; Claude `tool`; Antigravity `read`, `edit`, `delete`, `move`, `search`, `execute`, `fetch`, `switch_mode`, `other`, with `tool` as its fallback. Providers can omit lifecycle frames; the SDK does not infer unreported completion. Native progress IDs are separate from Go MCP `tool.call` call IDs. Tool names, arguments, results, paths, arbitrary progress text, reasoning/thinking, raw errors, auth frames and stderr are excluded from these metadata events.
+
+Native content delivery uses one worker per running native instance, preserving its event order while its parser continues consuming usage and replies. Pending content/progress is bounded to 256 events and 1 MiB of encoded `Data`, plus one in-flight callback. Exceeding either bound fails the task with `ErrStreamBackpressure`; a content callback panic returns `ErrStreamHandler` without its panic value. Both stop the uncertain native conversation. Cancellation and native failure can discard queued events; partial result text and available accounting are retained. Successful `Wait` waits for delivery to finish before returning.
+
+Callbacks must return promptly and remain concurrency-safe: lifecycle and Go tool callbacks retain their existing delivery behavior. Arbitrary Go callback code cannot be terminated. Cancellation releases task completion even if a content callback remains blocked; that failed native instance rejects later messages before creating another delivery worker. The one in-flight callback can finish after cancellation. Close the instance and start another only after addressing the blocked consumer. Do not synchronously close or wait on the same agent from its callback.
+
+Run `go run ./examples/streaming` for an offline append/replacement demonstration, or add `-live -runtime .runtime -provider codex` for a prepared native agent. Live mode consumes quota.
+
 ## Structured output
 
 Set `AgentConfig.OutputSchema` to request schema-constrained JSON for every message on that agent. The schema is copied and compiled during `New`. References resolve within the schema or the validator's bundled standard JSON Schema resources; network and file retrieval are disabled. Nil preserves ordinary text output. An empty schema object accepts any JSON value, subject to the native provider's schema restrictions.

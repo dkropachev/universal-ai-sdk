@@ -147,6 +147,9 @@ func (n *nativeAgent) arguments(env []string) []string {
 		return args
 	default:
 		args := []string{"--print", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--permission-prompt-tool=stdio"}
+		if n.config.StreamOutput {
+			args = append(args, "--include-partial-messages")
+		}
 		if n.config.OutputSchema != nil {
 			schema, _ := json.Marshal(n.config.OutputSchema)
 			args = append(args, "--json-schema", string(schema))

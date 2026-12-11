@@ -42,6 +42,9 @@ type AgentConfig struct {
 	// messages. Nil keeps ordinary text output. References resolve locally,
 	// including bundled standard meta-schemas; external retrieval is disabled.
 	OutputSchema map[string]any `json:"outputSchema"`
+	// StreamOutput opts into output.delta, output.message and native.progress
+	// events from SDKRuntime. Output events contain model-authored text.
+	StreamOutput bool `json:"streamOutput,omitempty"`
 	// Native contains options for the chosen harness only. Do not put credentials
 	// in source code; prefer the runtime environment or a secret store.
 	Native  map[string]any `json:"native,omitempty"`
