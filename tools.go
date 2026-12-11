@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 )
 
 func compileTool(tool Tool) (*jsonschema.Schema, error) {
@@ -41,6 +42,65 @@ func (noSchemaNetwork) Load(string) (any, error) {
 	return nil, errors.New("tool schemas must use local references")
 }
 func checkToolSchema(tool Tool) error { _, err := compileTool(tool); return err }
+
+// Only schema-owned names and constraints may reach model diagnostics. Never use
+// ValidationError.Error(): it can include submitted values (including secrets).
+type toolInputError struct{ message string }
+
+func (e *toolInputError) Error() string { return e.message }
+
+func inputValidationError(schema *jsonschema.Schema, err error) error {
+	message := "tool arguments do not match input schema; check required fields, types and bounds"
+	var root *jsonschema.ValidationError
+	if !errors.As(err, &root) {
+		return &toolInputError{message}
+	}
+	var visit func(*jsonschema.ValidationError) bool
+	visit = func(issue *jsonschema.ValidationError) bool {
+		for _, cause := range issue.Causes {
+			if visit(cause) {
+				return true
+			}
+		}
+		if len(issue.InstanceLocation) != 1 {
+			return false
+		}
+		field := issue.InstanceLocation[0]
+		if _, ok := schema.Properties[field]; !ok || len(field) > 64 {
+			return false
+		}
+		var constraint string
+		switch k := issue.ErrorKind.(type) {
+		case *kind.Maximum:
+			constraint = "must be <= " + k.Want.RatString()
+		case *kind.Minimum:
+			constraint = "must be >= " + k.Want.RatString()
+		case *kind.Type:
+			constraint = "must have type " + strings.Join(k.Want, " or ")
+		default:
+			return false
+		}
+		if len(constraint) > 160 {
+			return false
+		}
+		message = fmt.Sprintf("invalid tool arguments: %q %s; correct the arguments and retry", field, constraint)
+		return true
+	}
+	visit(root)
+	return &toolInputError{message}
+}
+
+func toolFailure(err error) (string, string) {
+	var inputErr *toolInputError
+	if errors.As(err, &inputErr) {
+		return inputErr.Error(), "invalid_arguments"
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return "tool call canceled", "canceled"
+	}
+	return "tool call failed; check handler and arguments", "handler_error"
+}
+
 func validateToolInput(tool Tool, input json.RawMessage) error {
 	schema, err := compileTool(tool)
 	if err != nil {
@@ -48,10 +108,10 @@ func validateToolInput(tool Tool, input json.RawMessage) error {
 	}
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(input))
 	if err != nil {
-		return errors.New("tool arguments must be one JSON value")
+		return &toolInputError{"tool arguments must be one JSON value"}
 	}
 	if err = schema.Validate(value); err != nil {
-		return errors.New("tool arguments do not match input schema")
+		return inputValidationError(schema, err)
 	}
 	return nil
 }
@@ -203,15 +263,25 @@ func (e *toolEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		ctx, cancel, emit, err := e.current(r.Context())
+		callID, toolName := newID(), "unknown"
+		for _, tool := range e.tools() {
+			if tool.Name == call.Name {
+				toolName = tool.Name
+				break
+			}
+		}
+		// Correlation IDs are generated here; client IDs and arguments may contain
+		// credentials. Both accepted and schema-rejected attempts are observable.
+		observe := func(eventType, status, message string) {
+			if emit != nil {
+				data, _ := json.Marshal(map[string]string{"callId": callID, "name": toolName, "status": status, "error": message})
+				emit(Event{Type: eventType, Data: data})
+			}
+		}
 		var output any
 		if err == nil {
-			if emit != nil {
-				emit(Event{Type: "tool.call"})
-			}
+			observe("tool.call", "started", "")
 			output, err = e.invoke(ctx, call.Name, call.Arguments)
-			if emit != nil {
-				emit(Event{Type: "tool.result"})
-			}
 			cancel()
 		}
 		text := "tool handler failed"
@@ -224,8 +294,12 @@ func (e *toolEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				text = string(b)
 			}
 		}
+		status := "succeeded"
 		if err != nil {
-			text = "tool call failed; check handler and arguments"
+			text, status = toolFailure(err)
+			observe("tool.result", status, text)
+		} else {
+			observe("tool.result", status, "")
 		}
 		value = map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": err != nil}
 	default:
