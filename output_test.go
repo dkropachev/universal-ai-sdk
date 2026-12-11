@@ -34,6 +34,8 @@ func TestOutputSchemaValidationBeforeWork(t *testing.T) {
 		"nonfinite number":        {"const": math.NaN()},
 		"non-JSON value":          {"const": make(chan int)},
 		"marshaler error":         {"const": secretSchemaMarshaler{}},
+		"marshaler panic":         {"const": panickingSchemaMarshaler{}},
+		"out-of-range exponent":   {"multipleOf": json.Number("1e9999999999")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			backend := &lifecycleBackend{
@@ -78,6 +80,28 @@ type secretSchemaMarshaler struct{}
 
 func (secretSchemaMarshaler) MarshalJSON() ([]byte, error) {
 	return nil, errors.New("secret-credential-do-not-log")
+}
+
+type panickingSchemaMarshaler struct{}
+
+func (panickingSchemaMarshaler) MarshalJSON() ([]byte, error) {
+	panic("secret-credential-do-not-log")
+}
+
+func TestStructuredOutputOutOfRangeNumbers(t *testing.T) {
+	validator, err := compileOutputSchema(map[string]any{"type": "number", "minimum": 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{"1e9999999999", "1e-9999999999"} {
+		data, err := validator.validate(json.RawMessage(input))
+		if data != nil || !errors.Is(err, ErrInvalidStructuredOutput) || strings.Contains(err.Error(), input) {
+			t.Fatal("out-of-range number did not produce a redacted validation error", data, err)
+		}
+	}
+	if data, err := validator.validate(json.RawMessage(`9007199254740993`)); err != nil || string(data) != "9007199254740993" {
+		t.Fatal("failed validation damaged validator or numeric precision", string(data), err)
+	}
 }
 
 func TestStructuredOutputDuplicateMembers(t *testing.T) {
@@ -310,6 +334,9 @@ func TestStructuredOutputNativeMappingsAndHealthyFollowups(t *testing.T) {
 	for _, provider := range []Provider{Codex, Claude} {
 		t.Run(string(provider), func(t *testing.T) {
 			schema := countOutputSchema()
+			// Number bounds exercise the validator's numeric conversion even for
+			// JSON-valid numbers whose exponents exceed its supported range.
+			schema["properties"].(map[string]any)["count"].(map[string]any)["type"] = "number"
 			encoded, _ := json.Marshal(schema)
 			runtime := fixtureRuntime(t, provider, "FIXTURE_EXPECT_OUTPUT_SCHEMA="+string(encoded))
 			prices := testPrices()
@@ -328,7 +355,7 @@ func TestStructuredOutputNativeMappingsAndHealthyFollowups(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer a.Close()
-			prompts := []string{"structured", "structured-invalid", "structured", "structured-missing", "structured-null", "structured"}
+			prompts := []string{"structured", "structured-invalid", "structured", "structured-missing", "structured-null", "structured", "structured-out-of-range", "structured"}
 			if provider == Codex {
 				prompts = append(prompts, "structured-malformed", "structured")
 			}
@@ -363,7 +390,7 @@ func TestStructuredOutputNativeMappingsAndHealthyFollowups(t *testing.T) {
 				}
 				closeEnough(t, r.Cost.EstimatedUSD, *firstCost)
 			}
-			if entries := team.Ledger().Entries(); len(entries) != len(prompts) || entries[1].Status != "failed" || entries[2].Status != "completed" {
+			if entries := team.Ledger().Entries(); len(entries) != len(prompts) || entries[1].Status != "failed" || entries[2].Status != "completed" || entries[6].Status != "failed" || entries[7].Status != "completed" {
 				t.Fatal(entries)
 			}
 			mu.Lock()

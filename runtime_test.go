@@ -289,6 +289,8 @@ func fixtureStructuredOutput(prompt string, turns int) json.RawMessage {
 	switch prompt {
 	case "structured-invalid":
 		return json.RawMessage(`{"count":"secret-credential-do-not-log"}`)
+	case "structured-out-of-range":
+		return json.RawMessage(`{"count":1e9999999999}`)
 	case "structured-missing":
 		return nil
 	case "structured-null":

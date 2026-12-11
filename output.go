@@ -25,7 +25,15 @@ func (outputSchemaLoader) Load(string) (any, error) {
 	return nil, errors.New("output schemas cannot retrieve external resources")
 }
 
-func compileOutputSchema(schema map[string]any) (*outputValidator, error) {
+func compileOutputSchema(schema map[string]any) (output *outputValidator, err error) {
+	// The schema library also validates schemas against its meta-schemas.
+	// Unsupported numeric values can panic there; callers must receive the
+	// same redacted configuration error as for other invalid schema inputs.
+	defer func() {
+		if recover() != nil {
+			output, err = nil, ErrInvalidOutputSchema
+		}
+	}()
 	if schema == nil {
 		return nil, nil
 	}
@@ -66,7 +74,14 @@ func copyOutputSchema(schema map[string]any) map[string]any {
 	return value.(map[string]any)
 }
 
-func (v *outputValidator) validate(data json.RawMessage) (json.RawMessage, error) {
+func (v *outputValidator) validate(data json.RawMessage) (output json.RawMessage, err error) {
+	// Treat library panics caused by unsupported input as validation failures.
+	// Do not include the panic value: it can contain schema or model data.
+	defer func() {
+		if recover() != nil {
+			output, err = nil, ErrInvalidStructuredOutput
+		}
+	}()
 	if len(data) == 0 {
 		return nil, fmt.Errorf("%w: backend returned no JSON value", ErrInvalidStructuredOutput)
 	}
