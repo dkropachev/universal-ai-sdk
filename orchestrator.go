@@ -23,7 +23,7 @@ type Orchestrator struct {
 	configs     map[string]AgentConfig
 	outputs     map[string]*outputValidator
 	backend     Backend
-	limit       chan struct{}
+	work        *workload
 	prices      PriceBook
 	ledger      *Ledger
 	onEvent     func(Event)
@@ -62,6 +62,7 @@ type controller struct {
 	team     *Orchestrator
 	name, id string
 	config   AgentConfig
+	work     *agentWork
 	ctx      context.Context
 	cancel   context.CancelFunc
 	mu       sync.Mutex
@@ -83,6 +84,17 @@ func New(options Options) (*Orchestrator, error) {
 	if options.Concurrency < 0 {
 		return nil, errors.New("concurrency cannot be negative")
 	}
+	if options.QueueCapacity < 0 {
+		return nil, errors.New("queue capacity cannot be negative")
+	}
+	for provider, limit := range options.ProviderConcurrency {
+		if provider != Codex && provider != Claude && provider != Antigravity {
+			return nil, fmt.Errorf("unknown concurrency provider %q", provider)
+		}
+		if limit <= 0 {
+			return nil, fmt.Errorf("provider %s concurrency must be positive", provider)
+		}
+	}
 	if len(options.Agents) == 0 {
 		return nil, errors.New("at least one named agent is required")
 	}
@@ -96,7 +108,7 @@ func New(options Options) (*Orchestrator, error) {
 		options.Ledger = NewLedger()
 	}
 	o := &Orchestrator{configs: make(map[string]AgentConfig), outputs: make(map[string]*outputValidator), backend: options.Backend,
-		limit: make(chan struct{}, options.Concurrency), prices: clone(options.Prices), ledger: options.Ledger,
+		work: newWorkload(options.QueueCapacity, options.Concurrency, options.ProviderConcurrency), prices: clone(options.Prices), ledger: options.Ledger,
 		onEvent: options.OnEvent, runID: newID(), controllers: make(map[string]*controller), wrappers: make(map[string]*controller), closeDone: make(chan struct{})}
 	for name, config := range options.Agents {
 		if strings.TrimSpace(name) == "" {
@@ -190,6 +202,7 @@ func (o *Orchestrator) start(ctx context.Context, name string) (*controller, err
 	o.starting.Add(1)
 	life, cancel := context.WithCancel(context.Background())
 	c := &controller{team: o, config: copyConfig(config), name: name, id: newID(), ctx: life, cancel: cancel, wake: make(chan struct{}, 1), done: make(chan struct{})}
+	c.work = o.work.register(c.id, name, config.Provider)
 	o.controllers[c.id] = c
 	o.mu.Unlock()
 	defer o.starting.Done()
@@ -232,6 +245,9 @@ func (c *controller) submit(ctx context.Context, prompt string) (*TaskHandle, er
 	defer c.mu.Unlock()
 	if c.closed {
 		return nil, ErrClosed
+	}
+	if err := c.team.work.accept(c.work); err != nil {
+		return nil, err
 	}
 	workCtx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(c.ctx, cancel)
@@ -316,6 +332,7 @@ func (a *Agent) Close() error {
 func (c *controller) shutdown() {
 	c.mu.Lock()
 	c.closed = true
+	c.team.work.closeAgent(c.work)
 	c.cancel()
 	if c.running != nil {
 		c.running.cancel()
@@ -337,6 +354,7 @@ func (c *controller) release() {
 		cancel()
 	}
 	c.cancel()
+	c.team.work.unregister(c.work)
 	c.team.mu.Lock()
 	delete(c.team.controllers, c.id)
 	c.team.mu.Unlock()
@@ -383,16 +401,12 @@ func (c *controller) execute(m *message) {
 	var cost Spending
 	ran := false
 	if runErr == nil {
-		select {
-		case c.team.limit <- struct{}{}:
-			ran = true
-		case <-m.ctx.Done():
-			runErr = m.ctx.Err()
-		}
+		runErr = c.team.work.acquire(m.ctx, c.work)
+		ran = runErr == nil
 	}
 	if ran {
 		func() {
-			defer func() { <-c.team.limit }()
+			defer c.team.work.finalize(c.work, true)
 			if runErr = m.ctx.Err(); runErr != nil {
 				return
 			}
@@ -411,6 +425,8 @@ func (c *controller) execute(m *message) {
 				response.Structured = nil
 			}
 		}()
+	} else {
+		c.team.work.finalize(c.work, false)
 	}
 	if !c.ran || cost.AppliedRates == nil {
 		cost = estimate(nil, nil, false, c.config, c.team.prices)
@@ -438,7 +454,7 @@ func (c *controller) execute(m *message) {
 	data, _ := json.Marshal(cost)
 	emit(Event{Type: kind, Data: data})
 	m.handle.outcome = Outcome{Result: result, Err: runErr}
-	close(m.handle.done)
+	c.team.work.complete(c.work, m.handle.done)
 }
 
 func (o *Orchestrator) wrapper(ctx context.Context, name string) (*controller, error) {
