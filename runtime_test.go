@@ -308,7 +308,7 @@ func fixturePrompt(prompt, endpoint, token string, send func(any)) string {
 	case "crash":
 		fmt.Fprintln(os.Stderr, "secret-credential-do-not-log")
 		os.Exit(7)
-	case "tool", "input", "invalid-tool":
+	case "tool", "input", "invalid-tool", "structured-cancel":
 		name := "add"
 		args := `{"a":20,"b":22}`
 		if prompt == "input" {
@@ -318,6 +318,10 @@ func fixturePrompt(prompt, endpoint, token string, send func(any)) string {
 		if prompt == "invalid-tool" {
 			args = `{"a":"bad","b":22}`
 		}
+		if prompt == "structured-cancel" {
+			name = "native_started"
+			args = `{}`
+		}
 		request, _ := http.NewRequest(http.MethodPost, endpoint, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+name+`","arguments":`+args+`}}`))
 		request.Header.Set("Authorization", "Bearer "+token)
 		response, err := http.DefaultClient.Do(request)
@@ -326,6 +330,11 @@ func fixturePrompt(prompt, endpoint, token string, send func(any)) string {
 		}
 		defer response.Body.Close()
 		body, _ := io.ReadAll(response.Body)
+		if prompt == "structured-cancel" {
+			// The host observes this native request before canceling. No usage
+			// counters or model result have been emitted when cancellation occurs.
+			time.Sleep(time.Hour)
+		}
 		var value struct {
 			Result struct {
 				Content []struct {

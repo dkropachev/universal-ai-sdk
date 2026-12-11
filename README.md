@@ -79,7 +79,7 @@ Common `Instructions` append developer guidance in Codex, select the coding pres
 
 ## Structured output
 
-Set `AgentConfig.OutputSchema` to request schema-constrained JSON for every message on that agent. The schema is copied and compiled during `New`; schemas must be self-contained, and external references are rejected. Nil preserves ordinary text output. An empty schema object accepts any JSON value, subject to the native provider's schema restrictions.
+Set `AgentConfig.OutputSchema` to request schema-constrained JSON for every message on that agent. The schema is copied and compiled during `New`. References resolve within the schema or the validator's bundled standard JSON Schema resources; network and file retrieval are disabled. Nil preserves ordinary text output. An empty schema object accepts any JSON value, subject to the native provider's schema restrictions.
 
 ```go
 // In AgentConfig:
@@ -100,7 +100,7 @@ if err != nil { return err }
 fmt.Println(value.Summary)
 ```
 
-`Result.Structured` contains one locally validated JSON value, separate from `Result.Text`. Codex's text answer can itself be the JSON; Claude can return ordinary answer text alongside its `structured_output` result. Missing output, malformed JSON, or a schema mismatch returns `ErrInvalidStructuredOutput` and leaves `Structured` absent. Spending and text are retained, and a completed native conversation remains available for follow-ups after a local validation failure. Native execution failures and uncertain interruptions keep their existing conversation-failure behavior. Invalid schemas return `ErrInvalidOutputSchema`; decoding into an incompatible Go type returns `ErrDecodeStructuredOutput`, and decoding absent output returns `ErrNoStructuredOutput`. These errors do not echo model output values.
+`Result.Structured` contains one locally validated JSON value, separate from `Result.Text`. It is serialized from the validated document: duplicate object members resolve to their last value, whitespace and key order may change, and numeric precision is preserved. Codex's text answer can itself be the JSON; Claude can return ordinary answer text alongside its `structured_output` result. Missing output, malformed JSON, or a schema mismatch returns `ErrInvalidStructuredOutput` and leaves `Structured` absent. Spending and text are retained, and a completed native conversation remains available for follow-ups after a local validation failure. Native execution failures and uncertain interruptions keep their existing conversation-failure behavior. Invalid schemas return `ErrInvalidOutputSchema`; decoding into an incompatible Go type returns `ErrDecodeStructuredOutput`, and decoding absent output returns `ErrNoStructuredOutput`. These errors do not echo model output values.
 
 | Backend | Native constraint | Shared JSON validation |
 |---|---|---|

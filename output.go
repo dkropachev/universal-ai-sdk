@@ -22,7 +22,7 @@ type outputValidator struct{ schema *jsonschema.Schema }
 type outputSchemaLoader struct{}
 
 func (outputSchemaLoader) Load(string) (any, error) {
-	return nil, errors.New("output schemas must use local references")
+	return nil, errors.New("output schemas cannot retrieve external resources")
 }
 
 func compileOutputSchema(schema map[string]any) (*outputValidator, error) {
@@ -78,7 +78,15 @@ func (v *outputValidator) validate(data json.RawMessage) (json.RawMessage, error
 		// Schema errors can include model output values; never expose them.
 		return nil, fmt.Errorf("%w: JSON does not match output schema", ErrInvalidStructuredOutput)
 	}
-	return append(json.RawMessage(nil), data...), nil
+	// Publish the exact document that was validated. Keeping the original bytes
+	// could retain duplicate object members: map decoding uses the last value,
+	// while decoding those bytes into a Go struct can merge earlier values.
+	// UnmarshalJSON preserves numbers as json.Number, so this loses no precision.
+	canonical, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot encode validated JSON", ErrInvalidStructuredOutput)
+	}
+	return canonical, nil
 }
 
 // DecodeStructured decodes a result's validated JSON into a Go value. Check the

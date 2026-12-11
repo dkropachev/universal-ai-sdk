@@ -4,8 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -24,18 +31,30 @@ func TestOutputSchemaValidationBeforeWork(t *testing.T) {
 		"bad bound":               {"type": "number", "minimum": "one"},
 		"remote reference":        {"$ref": "https://example.invalid/secret-credential-do-not-log"},
 		"missing local reference": {"$ref": "#/$defs/missing"},
+		"nonfinite number":        {"const": math.NaN()},
+		"non-JSON value":          {"const": make(chan int)},
+		"marshaler error":         {"const": secretSchemaMarshaler{}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			backend := &lifecycleBackend{
 				backendFunc: func(context.Context, Request, func(Event)) (Response, error) {
-					t.Fatal("ran with invalid schema")
-					return Response{}, nil
+					t.Error("ran with invalid schema")
+					return Response{}, errors.New("ran with invalid schema")
 				},
-				start: func(context.Context, Request) error { t.Fatal("started with invalid schema"); return nil },
+				start: func(context.Context, Request) error {
+					t.Error("started with invalid schema")
+					return errors.New("started with invalid schema")
+				},
 			}
 			_, err := New(Options{Backend: backend, Agents: map[string]AgentConfig{"a": {Provider: Codex, OutputSchema: schema}}})
 			if !errors.Is(err, ErrInvalidOutputSchema) || strings.Contains(err.Error(), "secret-credential") {
 				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err = (&SDKRuntime{}).Start(ctx, Request{AgentID: "invalid-schema", Agent: AgentConfig{Provider: Codex, OutputSchema: schema}})
+			if !errors.Is(err, ErrInvalidOutputSchema) || strings.Contains(err.Error(), "secret-credential") {
+				t.Fatal("direct runtime schema validation differed", err)
 			}
 		})
 	}
@@ -52,6 +71,74 @@ func TestOutputSchemaValidationBeforeWork(t *testing.T) {
 	}
 	if _, err := New(Options{Backend: backendFunc(func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }), Agents: map[string]AgentConfig{"a": config}}); err == nil {
 		t.Fatal("orchestrator accepted conflicting schema owners")
+	}
+}
+
+type secretSchemaMarshaler struct{}
+
+func (secretSchemaMarshaler) MarshalJSON() ([]byte, error) {
+	return nil, errors.New("secret-credential-do-not-log")
+}
+
+func TestStructuredOutputDuplicateMembers(t *testing.T) {
+	validator, err := compileOutputSchema(map[string]any{
+		"type": "object",
+		"properties": map[string]any{"payload": map[string]any{
+			"type": "object", "properties": map[string]any{"safe": map[string]any{"type": "integer"}},
+			"required": []string{"safe"}, "additionalProperties": false,
+		}},
+		"required": []string{"payload"}, "additionalProperties": false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := validator.validate(json.RawMessage(`{"payload":{"forbidden":"excluded"},"payload":{"safe":9007199254740993}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := DecodeStructured[struct {
+		Payload struct {
+			Safe      int64
+			Forbidden string
+		}
+	}](Result{Structured: data})
+	if err != nil || value.Payload.Safe != 9007199254740993 || value.Payload.Forbidden != "" {
+		t.Fatal("decoded value differs from schema-validated document", value, err)
+	}
+	if string(data) != `{"payload":{"safe":9007199254740993}}` {
+		t.Fatal("published JSON differs from validated document", string(data))
+	}
+}
+
+func TestOutputSchemaBundledResourcesAndNoRetrieval(t *testing.T) {
+	validator, err := compileOutputSchema(map[string]any{"$ref": "http://json-schema.org/draft-07/schema#/definitions/nonNegativeInteger"})
+	if err != nil {
+		t.Fatal("bundled standard meta-schema reference rejected", err)
+	}
+	if _, err := validator.validate(json.RawMessage(`0`)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := validator.validate(json.RawMessage(`-1`)); !errors.Is(err, ErrInvalidStructuredOutput) {
+		t.Fatal(err)
+	}
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		_, _ = w.Write([]byte(`{"type":"integer"}`))
+	}))
+	defer server.Close()
+	file := filepath.Join(t.TempDir(), "schema.json")
+	if err := os.WriteFile(file, []byte(`{"type":"integer"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fileURL := (&url.URL{Scheme: "file", Path: file}).String()
+	for _, ref := range []string{server.URL, fileURL} {
+		if _, err := compileOutputSchema(map[string]any{"$ref": ref}); !errors.Is(err, ErrInvalidOutputSchema) {
+			t.Fatal("external schema retrieval was allowed", ref, err)
+		}
+	}
+	if requests.Load() != 0 {
+		t.Fatal("output validation retrieved a remote schema")
 	}
 }
 
@@ -139,11 +226,14 @@ func TestOutputSchemaLocalReferencesAndNumberPrecision(t *testing.T) {
 }
 
 func TestStructuredOutputCustomBackendIsolationAndFailures(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
 	schema := countOutputSchema()
 	backendErr := errors.New("backend error")
 	backend := backendFunc(func(_ context.Context, request Request, _ func(Event)) (Response, error) {
 		if request.Agent.OutputSchema["type"] != "object" {
-			t.Fatal("schema configuration mutated")
+			t.Error("schema configuration mutated")
+			return Response{}, errors.New("schema configuration mutated")
 		}
 		request.Agent.OutputSchema["type"] = "string"
 		response := Response{Text: `{"count":99}`, Structured: json.RawMessage(request.Prompt), Accounting: testAccounting()}
@@ -163,18 +253,21 @@ func TestStructuredOutputCustomBackendIsolationAndFailures(t *testing.T) {
 	defer team.Close()
 	schema["type"] = "string"
 	schema["properties"].(map[string]any)["count"].(map[string]any)["type"] = "string"
-	agent, err := team.Start(context.Background(), "a")
+	agent, err := team.Start(ctx, "a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer agent.Close()
-	h, _ := agent.Message(context.Background(), `{"count":1}`)
-	result, err := h.Wait(context.Background())
+	h, err := agent.Message(ctx, `{"count":1}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := h.Wait(ctx)
 	if err != nil || string(result.Structured) != `{"count":1}` || result.Text != `{"count":99}` {
 		t.Fatal(result, err)
 	}
 	result.Structured[0] = 'x'
-	repeated, err := h.Wait(context.Background())
+	repeated, err := h.Wait(ctx)
 	if err != nil || string(repeated.Structured) != `{"count":1}` {
 		t.Fatal("repeated wait changed", repeated, err)
 	}
@@ -184,11 +277,11 @@ func TestStructuredOutputCustomBackendIsolationAndFailures(t *testing.T) {
 		t.Fatal("Results exposed mutable stored output")
 	}
 	for _, prompt := range []string{`{"count":0}`, "missing", "backend-error", `{"count":2}`} {
-		h, err := agent.Message(context.Background(), prompt)
+		h, err := agent.Message(ctx, prompt)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r, err := h.Wait(context.Background())
+		r, err := h.Wait(ctx)
 		switch prompt {
 		case "backend-error":
 			if !errors.Is(err, backendErr) || errors.Is(err, ErrInvalidStructuredOutput) {
@@ -287,7 +380,17 @@ func TestStructuredOutputCancellationAndTextCompatibility(t *testing.T) {
 	for _, provider := range []Provider{Codex, Claude} {
 		t.Run(string(provider), func(t *testing.T) {
 			runtime := fixtureRuntime(t, provider)
-			team, err := New(Options{Backend: runtime, Agents: map[string]AgentConfig{"a": {Provider: provider, OutputSchema: countOutputSchema()}, "text": {Provider: provider}}})
+			nativeStarted := make(chan struct{}, 1)
+			var starts atomic.Int64
+			startedTool := Tool{Name: "native_started", InputSchema: map[string]any{"type": "object", "additionalProperties": false}, Execute: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				starts.Add(1)
+				select {
+				case nativeStarted <- struct{}{}:
+				default:
+				}
+				return true, ctx.Err()
+			}}
+			team, err := New(Options{Backend: runtime, Agents: map[string]AgentConfig{"a": {Provider: provider, OutputSchema: countOutputSchema(), Tools: []Tool{startedTool}}, "text": {Provider: provider}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -303,12 +406,33 @@ func TestStructuredOutputCancellationAndTextCompatibility(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer a.Close()
-			work, stop := context.WithTimeout(ctx, 150*time.Millisecond)
+			work, stop := context.WithCancel(ctx)
 			defer stop()
-			h, _ := a.Message(work, "hang")
+			h, err := a.Message(work, "structured-cancel")
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-nativeStarted:
+			case <-ctx.Done():
+				t.Fatal("native fixture did not handle the prompt", ctx.Err())
+			}
+			stop()
 			r, err := h.Wait(ctx)
-			if !errors.Is(err, context.DeadlineExceeded) || r.Structured != nil || r.Cost.Status != "cancelled" {
+			if !errors.Is(err, context.Canceled) || r.Structured != nil || r.Cost.Status != "cancelled" || r.Cost.EstimatedUSD != nil || r.TaskID == "" {
 				t.Fatal(r, err)
+			}
+			followup, err := a.Message(ctx, "structured")
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := followup.Wait(ctx)
+			if err == nil || !strings.Contains(err.Error(), "lost") || after.Structured != nil || starts.Load() != 1 {
+				t.Fatal("uncertain conversation was replayed", after, err, starts.Load())
+			}
+			entries := team.Ledger().Entries()
+			if len(entries) != 3 || entries[1].TaskID != r.TaskID || entries[1].Status != "cancelled" || entries[1].EstimatedUSD != nil || entries[2].Status != "failed" {
+				t.Fatal("incorrect cancellation accounting", entries)
 			}
 		})
 	}

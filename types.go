@@ -39,7 +39,8 @@ type AgentConfig struct {
 	OnInput      func(ctx context.Context, question string) (string, error)       `json:"-"`
 	OnApproval   func(context.Context, ApprovalRequest) (ApprovalDecision, error) `json:"-"`
 	// OutputSchema requests native schema-constrained output for this agent's
-	// messages. Nil keeps ordinary text output. Schemas must be self-contained.
+	// messages. Nil keeps ordinary text output. References resolve locally,
+	// including bundled standard meta-schemas; external retrieval is disabled.
 	OutputSchema map[string]any `json:"outputSchema"`
 	// Native contains options for the chosen harness only. Do not put credentials
 	// in source code; prefer the runtime environment or a secret store.

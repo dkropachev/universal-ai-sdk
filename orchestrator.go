@@ -102,15 +102,15 @@ func New(options Options) (*Orchestrator, error) {
 		if strings.TrimSpace(name) == "" {
 			return nil, errors.New("agent name cannot be empty")
 		}
+		output, err := compileOutputSchema(config.OutputSchema)
+		if err != nil {
+			return nil, fmt.Errorf("agent %s: %w", name, err)
+		}
 		if _, err := json.Marshal(config); err != nil {
 			return nil, fmt.Errorf("agent %s: configuration must be JSON-serializable: %w", name, err)
 		}
 		if config.Provider != Claude && config.Provider != Codex && config.Provider != Antigravity {
 			return nil, fmt.Errorf("agent %s: unknown provider %q", name, config.Provider)
-		}
-		output, err := compileOutputSchema(config.OutputSchema)
-		if err != nil {
-			return nil, fmt.Errorf("agent %s: %w", name, err)
 		}
 		if config.OutputSchema != nil {
 			if _, exists := nativeObject(config.Native, "turn")["outputSchema"]; config.Provider == Codex && exists {
