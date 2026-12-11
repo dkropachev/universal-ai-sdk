@@ -22,6 +22,17 @@ func validateNative(c AgentConfig) error {
 	if c.Billing != "" && c.Billing != UnknownBilling && c.Billing != Subscription && c.Billing != API {
 		return errors.New("unsupported billing mode")
 	}
+	if c.OutputSchema != nil {
+		if _, err := compileOutputSchema(c.OutputSchema); err != nil {
+			return err
+		}
+		if c.Provider == Antigravity {
+			return ErrUnsupportedOutputSchema
+		}
+		if _, exists := nativeObject(c.Native, "turn")["outputSchema"]; c.Provider == Codex && exists {
+			return errors.New("OutputSchema conflicts with Native.turn.outputSchema")
+		}
+	}
 	allowed := map[Provider]map[string]bool{
 		Codex:       {"thread": true, "turn": true},
 		Claude:      {"permissionMode": true, "tools": true, "settingSources": true, "effort": true, "maxTurns": true, "plugins": true},
@@ -131,6 +142,10 @@ func (n *nativeAgent) arguments(env []string) []string {
 		return args
 	default:
 		args := []string{"--print", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--permission-prompt-tool=stdio"}
+		if n.config.OutputSchema != nil {
+			schema, _ := json.Marshal(n.config.OutputSchema)
+			args = append(args, "--json-schema", string(schema))
+		}
 		if n.config.Model != "" {
 			args = append(args, "--model", n.config.Model)
 		}

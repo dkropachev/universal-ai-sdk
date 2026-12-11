@@ -11,6 +11,7 @@
       "releaseMetadata": "https://api.github.com/repos/openai/codex/releases/tags/rust-v0.172.0",
       "capabilities": [
         "developerInstructions",
+        "structured-output",
         "http-mcp",
         "approvals",
         "free-text-questions",
@@ -54,6 +55,7 @@
       "releaseMetadata": "https://storage.googleapis.com/claude-code-dist-86c565f3-f756-42ad-8dfa-d59b1c096819/claude-code-releases/2.1.337/manifest.json",
       "capabilities": [
         "claude_code-preset",
+        "structured-output",
         "http-mcp",
         "approvals",
         "per-model-cumulative-usage",

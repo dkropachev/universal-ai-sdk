@@ -93,6 +93,9 @@ func (n *nativeAgent) initCodex(ctx context.Context, env []string, billing Billi
 }
 func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Event)) (Response, error) {
 	params := nativeObject(n.config.Native, "turn")
+	if n.config.OutputSchema != nil {
+		params["outputSchema"] = n.config.OutputSchema
+	}
 	params["threadId"] = n.conversation
 	params["input"] = []map[string]any{{"type": "text", "text": prompt, "text_elements": []any{}}}
 	var started struct {
@@ -163,6 +166,9 @@ func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Eve
 				}
 				if p.Turn.Status != "completed" {
 					return response, errors.New("Codex turn failed or was interrupted; inspect native application locally")
+				}
+				if n.config.OutputSchema != nil {
+					response.Structured = json.RawMessage(response.Text)
 				}
 				return response, nil
 			}

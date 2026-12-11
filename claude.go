@@ -34,6 +34,7 @@ func (n *nativeAgent) runClaude(ctx context.Context, prompt string, emit func(Ev
 				Subtype         string                     `json:"subtype"`
 				SessionID       string                     `json:"session_id"`
 				Result          string                     `json:"result"`
+				Structured      json.RawMessage            `json:"structured_output"`
 				IsError         bool                       `json:"is_error"`
 				Usage           json.RawMessage            `json:"usage"`
 				Models          map[string]json.RawMessage `json:"modelUsage"`
@@ -58,6 +59,9 @@ func (n *nativeAgent) runClaude(ctx context.Context, prompt string, emit func(Ev
 				}
 				n.conversation = p.SessionID
 				response.Text = p.Result
+				if n.config.OutputSchema != nil {
+					response.Structured = p.Structured
+				}
 				response.Usage = p.Usage
 				response.Accounting = &NativeAccounting{Provider: Claude, Model: n.model, Usage: p.Usage, Models: p.Models, ReportedUSD: p.Cost, Cumulative: true}
 				if p.IsError || p.Subtype != "success" {

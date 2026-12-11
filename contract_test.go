@@ -42,6 +42,11 @@ func TestOfficialNativeInitializers(t *testing.T) {
 			}
 			defer tools.close()
 			n := &nativeAgent{config: AgentConfig{Provider: p, Directory: root, Instructions: "Native contract check; no model work."}, tools: tools}
+			if p == Claude {
+				// The pinned CLI accepts schema constraints alongside bidirectional
+				// stream-json initialization, without submitting a model turn.
+				n.config.OutputSchema = countOutputSchema()
+			}
 			n.conn, err = openConnection(path, n.arguments(env), env, root, p != Claude, 0, n.callback)
 			if err != nil {
 				t.Fatal(err)

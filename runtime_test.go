@@ -52,6 +52,7 @@ func TestNativeFixture(t *testing.T) {
 		}
 	}
 	var endpoint, token string
+	var outputSchema json.RawMessage
 	session := "fixture-" + fmt.Sprint(os.Getpid())
 	turns := 0
 	var initSeen bool
@@ -77,6 +78,9 @@ func TestNativeFixture(t *testing.T) {
 				}
 				initSeen = true
 				for i, arg := range args {
+					if arg == "--json-schema" && i+1 < len(args) {
+						outputSchema = json.RawMessage(args[i+1])
+					}
 					if arg == "--mcp-config" && i+1 < len(args) {
 						var config struct {
 							Servers map[string]struct {
@@ -89,6 +93,7 @@ func TestNativeFixture(t *testing.T) {
 						token = strings.TrimPrefix(config.Servers["universal"].Headers["Authorization"], "Bearer ")
 					}
 				}
+				fixtureCheckOutputSchema(outputSchema)
 				send(map[string]any{"type": "control_response", "response": map[string]any{"subtype": "success", "request_id": str("request_id"), "response": map[string]any{}}})
 				continue
 			}
@@ -105,6 +110,11 @@ func TestNativeFixture(t *testing.T) {
 			turns++
 			send(map[string]any{"type": "system", "subtype": "init", "session_id": session})
 			text := fixturePrompt(message.Content, endpoint, token, send)
+			if outputSchema != nil && message.Content == "structured-missing" {
+				// Valid JSON in ordinary text cannot substitute for a missing native
+				// structured_output field.
+				text = `{"count":999}`
+			}
 			if message.Content == "approval" {
 				send(map[string]any{"type": "control_request", "request_id": "approval", "request": map[string]any{"subtype": "can_use_tool", "tool_name": "Bash", "input": map[string]any{"command": "echo test"}}})
 				// A keepalive while the host is answering verifies the continuous reader.
@@ -114,7 +124,13 @@ func TestNativeFixture(t *testing.T) {
 				data, _ := json.Marshal(response)
 				text = string(data)
 			}
-			send(map[string]any{"type": "result", "subtype": "success", "session_id": session, "parent_tool_use_id": nil, "result": text, "total_cost_usd": float64(turns) * .01, "modelUsage": map[string]any{"test": map[string]any{"inputTokens": 100 * turns, "outputTokens": 20 * turns, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0}}})
+			result := map[string]any{"type": "result", "subtype": "success", "session_id": session, "parent_tool_use_id": nil, "result": text, "total_cost_usd": float64(turns) * .01, "modelUsage": map[string]any{"test": map[string]any{"inputTokens": 100 * turns, "outputTokens": 20 * turns, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0}}}
+			if outputSchema != nil {
+				if structured := fixtureStructuredOutput(message.Content, turns); structured != nil {
+					result["structured_output"] = structured
+				}
+			}
+			send(result)
 			continue
 		}
 		switch method {
@@ -191,6 +207,8 @@ func TestNativeFixture(t *testing.T) {
 			turn := fmt.Sprintf("turn-%d", turns)
 			var prompt string
 			if p == Codex {
+				outputSchema = params["outputSchema"]
+				fixtureCheckOutputSchema(outputSchema)
 				var input []struct {
 					Text string `json:"text"`
 				}
@@ -231,6 +249,12 @@ func TestNativeFixture(t *testing.T) {
 				continue
 			}
 			if p == Codex {
+				if outputSchema != nil {
+					text = string(fixtureStructuredOutput(prompt, turns))
+					if prompt == "structured-malformed" {
+						text = `{"secret-credential-do-not-log":`
+					}
+				}
 				notify("thread/tokenUsage/updated", map[string]any{"threadId": session, "tokenUsage": map[string]any{"total": map[string]any{"inputTokens": 100 * turns, "cachedInputTokens": 10 * turns, "outputTokens": 20 * turns}, "last": map[string]any{"inputTokens": 1}}})
 				notify("item/completed", map[string]any{"threadId": session, "turnId": turn, "item": map[string]any{"type": "agentMessage", "text": text, "phase": "final_answer"}})
 				notify("turn/completed", map[string]any{"threadId": session, "turn": map[string]any{"id": turn, "status": "completed"}})
@@ -244,6 +268,33 @@ func TestNativeFixture(t *testing.T) {
 				reply(map[string]any{})
 			}
 		}
+	}
+}
+
+func fixtureCheckOutputSchema(raw json.RawMessage) {
+	if expected := os.Getenv("FIXTURE_EXPECT_OUTPUT_SCHEMA"); expected != "" {
+		var actualValue, expectedValue any
+		if json.Unmarshal(raw, &actualValue) != nil || json.Unmarshal([]byte(expected), &expectedValue) != nil {
+			os.Exit(8)
+		}
+		actualJSON, _ := json.Marshal(actualValue)
+		expectedJSON, _ := json.Marshal(expectedValue)
+		if !bytes.Equal(actualJSON, expectedJSON) {
+			os.Exit(8)
+		}
+	}
+}
+
+func fixtureStructuredOutput(prompt string, turns int) json.RawMessage {
+	switch prompt {
+	case "structured-invalid":
+		return json.RawMessage(`{"count":"secret-credential-do-not-log"}`)
+	case "structured-missing":
+		return nil
+	case "structured-null":
+		return json.RawMessage(`null`)
+	default:
+		return json.RawMessage(fmt.Sprintf(`{"count":%d}`, turns))
 	}
 }
 

@@ -21,6 +21,7 @@ var ErrClosed = errors.New("agent or orchestrator is closed")
 // Call Close to cancel work and release all remaining controllers.
 type Orchestrator struct {
 	configs     map[string]AgentConfig
+	outputs     map[string]*outputValidator
 	backend     Backend
 	limit       chan struct{}
 	prices      PriceBook
@@ -94,7 +95,7 @@ func New(options Options) (*Orchestrator, error) {
 	if options.Ledger == nil {
 		options.Ledger = NewLedger()
 	}
-	o := &Orchestrator{configs: make(map[string]AgentConfig), backend: options.Backend,
+	o := &Orchestrator{configs: make(map[string]AgentConfig), outputs: make(map[string]*outputValidator), backend: options.Backend,
 		limit: make(chan struct{}, options.Concurrency), prices: clone(options.Prices), ledger: options.Ledger,
 		onEvent: options.OnEvent, runID: newID(), controllers: make(map[string]*controller), wrappers: make(map[string]*controller), closeDone: make(chan struct{})}
 	for name, config := range options.Agents {
@@ -106,6 +107,18 @@ func New(options Options) (*Orchestrator, error) {
 		}
 		if config.Provider != Claude && config.Provider != Codex && config.Provider != Antigravity {
 			return nil, fmt.Errorf("agent %s: unknown provider %q", name, config.Provider)
+		}
+		output, err := compileOutputSchema(config.OutputSchema)
+		if err != nil {
+			return nil, fmt.Errorf("agent %s: %w", name, err)
+		}
+		if config.OutputSchema != nil {
+			if _, exists := nativeObject(config.Native, "turn")["outputSchema"]; config.Provider == Codex && exists {
+				return nil, fmt.Errorf("agent %s: OutputSchema conflicts with Native.turn.outputSchema", name)
+			}
+			if _, native := options.Backend.(*SDKRuntime); native && config.Provider == Antigravity {
+				return nil, fmt.Errorf("agent %s: %w", name, ErrUnsupportedOutputSchema)
+			}
 		}
 		if config.Billing == "" {
 			if _, ok := options.Backend.(*SDKRuntime); ok {
@@ -131,11 +144,13 @@ func New(options Options) (*Orchestrator, error) {
 			return nil, fmt.Errorf("agent %s: request_input is reserved when OnInput is set", name)
 		}
 		o.configs[name] = copyConfig(config)
+		o.outputs[name] = output
 	}
 	return o, nil
 }
 
 func copyConfig(config AgentConfig) AgentConfig {
+	config.OutputSchema = copyOutputSchema(config.OutputSchema)
 	config.Native = clone(config.Native)
 	config.Tools = append([]Tool(nil), config.Tools...)
 	for i := range config.Tools {
@@ -242,7 +257,11 @@ func (h *TaskHandle) Wait(ctx context.Context) (Result, error) {
 	}
 }
 
-func copyResult(r Result) Result { r.Cost = clone(r.Cost); return r }
+func copyResult(r Result) Result {
+	r.Cost = clone(r.Cost)
+	r.Structured = append(json.RawMessage(nil), r.Structured...)
+	return r
+}
 
 // Wait takes a submission barrier. Later messages cannot extend this wait.
 func (a *Agent) Wait(ctx context.Context) error {
@@ -379,6 +398,15 @@ func (c *controller) execute(m *message) {
 			cost = estimate(response.Accounting, c.baseline, c.ran, c.config, c.team.prices)
 			c.baseline = clone(response.Accounting)
 			c.ran = true
+			if output := c.team.outputs[c.name]; output != nil {
+				if runErr == nil || len(response.Structured) > 0 {
+					var validationErr error
+					response.Structured, validationErr = output.validate(response.Structured)
+					runErr = errors.Join(runErr, validationErr)
+				}
+			} else {
+				response.Structured = nil
+			}
 		}()
 	}
 	if !c.ran || cost.AppliedRates == nil {
@@ -396,7 +424,7 @@ func (c *controller) execute(m *message) {
 	}
 	cost.TaskID, cost.RunID, cost.Agent, cost.Provider, cost.Billing = m.id, c.team.runID, c.name, c.config.Provider, c.config.Billing
 	cost.StartedAt, cost.FinishedAt, cost.Status = m.accepted, time.Now().UTC(), status
-	result := Result{TaskID: m.id, Agent: c.name, Provider: c.config.Provider, Text: response.Text, Cost: cost}
+	result := Result{TaskID: m.id, Agent: c.name, Provider: c.config.Provider, Text: response.Text, Structured: response.Structured, Cost: cost}
 	if err := c.team.ledger.Record(cost); err != nil {
 		runErr = errors.Join(runErr, fmt.Errorf("persist spending: %w", err))
 	}

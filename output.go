@@ -1,0 +1,97 @@
+package agents
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+var (
+	ErrInvalidOutputSchema     = errors.New("invalid output schema")
+	ErrUnsupportedOutputSchema = errors.New("native provider does not support output schemas")
+	ErrInvalidStructuredOutput = errors.New("invalid structured output")
+	ErrNoStructuredOutput      = errors.New("structured output is unavailable")
+	ErrDecodeStructuredOutput  = errors.New("cannot decode structured output")
+)
+
+type outputValidator struct{ schema *jsonschema.Schema }
+
+type outputSchemaLoader struct{}
+
+func (outputSchemaLoader) Load(string) (any, error) {
+	return nil, errors.New("output schemas must use local references")
+}
+
+func compileOutputSchema(schema map[string]any) (*outputValidator, error) {
+	if schema == nil {
+		return nil, nil
+	}
+	data, err := json.Marshal(schema)
+	if err != nil {
+		return nil, ErrInvalidOutputSchema
+	}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+	if err != nil {
+		return nil, ErrInvalidOutputSchema
+	}
+	compiler := jsonschema.NewCompiler()
+	compiler.UseLoader(outputSchemaLoader{})
+	if err := compiler.AddResource("urn:output", value); err != nil {
+		return nil, ErrInvalidOutputSchema
+	}
+	compiled, err := compiler.Compile("urn:output")
+	if err != nil {
+		return nil, ErrInvalidOutputSchema
+	}
+	return &outputValidator{schema: compiled}, nil
+}
+
+// copyOutputSchema preserves integer precision in schema bounds as well as
+// isolating caller-owned nested maps. All callers validate configuration first.
+func copyOutputSchema(schema map[string]any) map[string]any {
+	if schema == nil {
+		return nil
+	}
+	data, err := json.Marshal(schema)
+	if err != nil {
+		panic("non-JSON output schema")
+	}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+	if err != nil {
+		panic("non-JSON output schema")
+	}
+	return value.(map[string]any)
+}
+
+func (v *outputValidator) validate(data json.RawMessage) (json.RawMessage, error) {
+	if len(data) == 0 {
+		return nil, fmt.Errorf("%w: backend returned no JSON value", ErrInvalidStructuredOutput)
+	}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("%w: expected one JSON value", ErrInvalidStructuredOutput)
+	}
+	if err := v.schema.Validate(value); err != nil {
+		// Schema errors can include model output values; never expose them.
+		return nil, fmt.Errorf("%w: JSON does not match output schema", ErrInvalidStructuredOutput)
+	}
+	return append(json.RawMessage(nil), data...), nil
+}
+
+// DecodeStructured decodes a result's validated JSON into a Go value. Check the
+// task error before decoding. Errors never include the model's output values.
+func DecodeStructured[T any](result Result) (T, error) {
+	var value T
+	if len(result.Structured) == 0 {
+		return value, ErrNoStructuredOutput
+	}
+	if err := json.Unmarshal(result.Structured, &value); err != nil {
+		// Even custom UnmarshalJSON errors may contain sensitive output.
+		var zero T
+		return zero, fmt.Errorf("%w: JSON is invalid or incompatible with the Go type", ErrDecodeStructuredOutput)
+	}
+	return value, nil
+}
