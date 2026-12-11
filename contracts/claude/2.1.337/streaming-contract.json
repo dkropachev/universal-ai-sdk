@@ -39,6 +39,7 @@
       "apiError": "subtype=success with is_error=true can carry API diagnostic text in result; exclude that text",
       "permissionDenial": "permission_denials[].auto_mode_unchecked can instead mark a failure whose result is genuine final assistant text; retain it unless the latest main-conversation assistant is a synthetic error",
       "partialText": "Retain available genuine assistant blocks on failure, including with public streaming disabled"
-    }
+    },
+    "completeBlockPositions": "Without raw partial indexes, singleton completed frames advance a per-message block position, including nontext blocks; full arrays use absolute positions. Explicit partial indexes take priority."
   }
 }

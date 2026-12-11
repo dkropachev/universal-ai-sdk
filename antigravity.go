@@ -108,7 +108,8 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit fu
 	var answer strings.Builder
 	defer func() { response.Text = answer.String() }()
 	output := newNativeOutput(emit)
-	operationKinds := make(map[string]string)
+	type operationState struct{ kind, status string }
+	operations := make(map[string]operationState)
 	// ACP returns the prompt result only after the streamed session/update frames.
 	// Keep consuming those frames while the RPC is pending.
 	type result struct {
@@ -135,7 +136,7 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit fu
 				Kind       string          `json:"sessionUpdate"`
 				ToolCallID string          `json:"toolCallId"`
 				ToolKind   string          `json:"kind"`
-				Status     string          `json:"status"`
+				Status     *string         `json:"status"`
 				Content    json.RawMessage `json:"content"`
 				Cost       *struct {
 					Amount   *float64 `json:"amount"`
@@ -168,16 +169,22 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit fu
 			}
 		case "tool_call", "tool_call_update":
 			if n.config.StreamOutput && p.Update.ToolCallID != "" {
-				kind := operationKinds[p.Update.ToolCallID]
-				if p.Update.ToolKind != "" || kind == "" {
-					kind = acpProgressKind(p.Update.ToolKind)
-					operationKinds[p.Update.ToolCallID] = kind
+				state := operations[p.Update.ToolCallID]
+				if p.Update.ToolKind != "" || state.kind == "" {
+					state.kind = acpProgressKind(p.Update.ToolKind)
 				}
-				status := p.Update.Status
-				if status == "" && p.Update.Kind == "tool_call" {
-					status = "pending"
+				switch {
+				case p.Update.Status != nil:
+					state.status = progressStatus(*p.Update.Status)
+				case p.Update.Kind == "tool_call":
+					state.status = "started"
+				case state.status == "":
+					state.status = "unknown"
 				}
-				output.progress(p.Update.ToolCallID, kind, progressStatus(status))
+				// ACP updates contain only changed fields. An omitted status
+				// preserves the operation's known state, including terminal state.
+				operations[p.Update.ToolCallID] = state
+				output.progress(p.Update.ToolCallID, state.kind, state.status)
 			}
 		case "usage_update":
 			// ACP used/size are context occupancy, never billable input/output tokens.

@@ -28,6 +28,9 @@ func fixtureStream(p Provider, prompt, session, turn string, send func(any), rep
 		}
 		file.Close()
 	}
+	if fixtureStreamingState(p, prompt, session, send, reply) {
+		return true
+	}
 	if p == Claude && strings.HasPrefix(prompt, "stream-api-error-") {
 		frame := func(v map[string]any) { v["session_id"] = session; v["parent_tool_use_id"] = nil; send(v) }
 		if strings.HasSuffix(prompt, "partial") {

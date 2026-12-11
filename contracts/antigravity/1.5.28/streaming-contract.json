@@ -16,6 +16,7 @@
     "sessionUpdate": ["tool_call", "tool_call_update"],
     "identity": "update.toolCallId",
     "optionalFields": ["kind", "status"],
+    "omittedUpdateFields": "Retain known normalized kind/status; initial missing status emits started, an update without prior status emits unknown, and explicit unrecognized status remains unknown",
     "contentShape": "Array of tool-call content; ignored, unlike the single block in agent_message_chunk",
     "statuses": ["pending", "in_progress", "completed", "failed"],
     "excluded": ["title", "name", "locations", "rawInput", "rawOutput", "content", "thinking"]

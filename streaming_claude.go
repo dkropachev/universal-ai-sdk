@@ -10,10 +10,11 @@ type claudeOutput struct {
 	index     int
 	blocks    map[int]string
 	toolKinds map[string]string
+	nextBlock map[string]int
 }
 
 func newClaudeOutput(emit func(Event)) *claudeOutput {
-	return &claudeOutput{output: newNativeOutput(emit), blocks: make(map[int]string), toolKinds: make(map[string]string)}
+	return &claudeOutput{output: newNativeOutput(emit), blocks: make(map[int]string), toolKinds: make(map[string]string), nextBlock: make(map[string]int)}
 }
 
 type claudeContent struct {
@@ -84,11 +85,17 @@ func (c *claudeOutput) consume(raw json.RawMessage) error {
 			break
 		}
 		for i, b := range content {
-			if b.Type == "text" {
-				index := i
-				if f.Message.ID == c.message && len(content) == 1 && c.blocks[c.index] == "text" {
+			index := i
+			if len(content) == 1 {
+				// Without partial events, consecutive singleton frames are
+				// successive completed blocks of the same native message.
+				index = c.nextBlock[f.Message.ID]
+				if f.Message.ID == c.message && c.blocks[c.index] == b.Type {
 					index = c.index
 				}
+			}
+			c.nextBlock[f.Message.ID] = max(c.nextBlock[f.Message.ID], index+1)
+			if b.Type == "text" {
 				c.output.output(EventOutputMessage, f.Message.ID, index, b.Text, "")
 			} else if b.Type == "tool_use" && b.ID != "" {
 				if c.toolKinds[b.ID] == "" {
