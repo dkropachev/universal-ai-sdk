@@ -146,8 +146,15 @@ type Options struct {
 	// Concurrency limits simultaneous turns across all named agents. Each agent
 	// has a separate FIFO queue and private conversation. Defaults to four.
 	Concurrency int
-	Prices      PriceBook
-	Ledger      *Ledger
+	// QueueCapacity bounds queued messages per agent instance, including its head
+	// while waiting for execution capacity. Zero is unlimited. Running and
+	// finalizing messages do not count. A full queue rejects with ErrQueueFull.
+	QueueCapacity int
+	// ProviderConcurrency adds positive per-provider turn limits. Omitted
+	// providers have no additional limit; Concurrency always applies too.
+	ProviderConcurrency map[Provider]int
+	Prices              PriceBook
+	Ledger              *Ledger
 	// OnEvent can run concurrently. Keep it quick and concurrency-safe.
 	OnEvent func(Event)
 }
