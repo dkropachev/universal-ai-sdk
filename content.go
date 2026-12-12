@@ -81,7 +81,9 @@ type ResourceLinkContent struct {
 // BackendContentValidator opts a backend into ordered content. It must check
 // support without submitting work and be safe for concurrent calls. Requests
 // are disposable copies of validated, bounded snapshots. Returning any error
-// rejects admission as ErrUnsupportedContent; error payloads are not exposed.
+// from a custom validator rejects admission as ErrUnsupportedContent; error
+// payloads are not exposed. The built-in SDKRuntime also retains its safe typed
+// unavailable category when runtime negotiation prevents content admission.
 // Backends must not emit or account attachment contents, paths or identifiers.
 // Wrappers must forward this interface when they support Content.
 type BackendContentValidator interface {
@@ -289,6 +291,12 @@ func checkBackendContent(backend Backend, request Request) error {
 	}
 	request.Agent = copyConfig(request.Agent)
 	request.Content = copyContent(request.Content)
+	// Only the concrete built-in runtime has SDK-owned error producers. Never
+	// infer trust from an arbitrary validator's error type, fields or chain;
+	// custom backends and wrappers retain the opaque rejection contract.
+	if native, ok := backend.(*SDKRuntime); ok {
+		return native.ValidateContent(request)
+	}
 	if v.ValidateContent(request) != nil {
 		return ErrUnsupportedContent
 	}

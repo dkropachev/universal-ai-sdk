@@ -157,28 +157,127 @@ func TestCustomBackendCapabilityCompatibility(t *testing.T) {
 }
 
 func TestCapabilityContentAdmissionAgreesWithRuntimeGate(t *testing.T) {
-	r := fixtureRuntime(t, Antigravity, "GEMINI_API_KEY=test", "FIXTURE_NO_CONTENT_IMAGE=1")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	req := Request{AgentID: "a", Agent: AgentConfig{Provider: Antigravity, Billing: API}}
-	if err := r.Start(ctx, req); err != nil {
+	for _, feature := range []Feature{FeatureImages, FeatureResources} {
+		for _, advertisement := range []string{"true", "false", "absent"} {
+			t.Run(string(feature)+"/"+advertisement, func(t *testing.T) {
+				ctx, cancel := contentTestContext(t)
+				capture := filepath.Join(t.TempDir(), "capture")
+				env := []string{"FIXTURE_CONTENT_CAPTURE=" + capture}
+				availability := AvailabilityAvailable
+				if advertisement == "absent" {
+					env = append(env, "FIXTURE_NO_CONTENT_CAPS=1")
+					availability = AvailabilityUnknown
+				}
+				if advertisement == "false" {
+					flag := "FIXTURE_NO_CONTENT_IMAGE=1"
+					if feature == FeatureResources {
+						flag = "FIXTURE_NO_CONTENT_RESOURCE=1"
+					}
+					env = append(env, flag)
+					availability = AvailabilityUnavailable
+				}
+				r, config := contentFixtureRuntime(t, Antigravity, env...)
+				team, err := New(Options{Backend: r, Agents: map[string]AgentConfig{"a": config}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				contentTestCleanup(t, cancel, team.Close)
+				a, err := team.Start(ctx, "a")
+				if err != nil {
+					t.Fatal(err)
+				}
+				contentTestCleanup(t, cancel, a.Close)
+				block := ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: testContentPNG(t)}}
+				if feature == FeatureResources {
+					block = ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: "urn:secret-credential", MediaType: "text/plain", Data: []byte("secret-credential resource")}}
+				}
+				snapshot, err := a.Capabilities()
+				if err != nil {
+					t.Fatal(err)
+				}
+				capability := snapshot.Lookup(feature)
+				if capability.Support != SupportSupported || capability.Availability != availability {
+					t.Fatalf("query: %+v", capability)
+				}
+				h, err := a.MessageContent(ctx, block)
+				accepted := advertisement == "true"
+				if accepted {
+					if err != nil || h == nil {
+						t.Fatal("advertised content rejected", err)
+					}
+					if _, err := h.Wait(ctx); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					assertUnavailableContent(t, err)
+					if h != nil || len(a.Results()) != 0 || len(team.Ledger().Entries()) != 0 || a.Status().QueueStatus != (QueueStatus{}) {
+						t.Fatal("rejected content was accepted or accounted")
+					}
+					if _, err := os.Stat(capture); !errors.Is(err, os.ErrNotExist) {
+						t.Fatal("rejected content reached native model", err)
+					}
+				}
+				// Rejection is local: the same owned Agent must still accept a turn.
+				h, err = a.Message(ctx, "healthy-followup")
+				if err != nil {
+					t.Fatal(err)
+				}
+				result, err := h.Wait(ctx)
+				if err != nil || result.Text != "healthy-followup" {
+					t.Fatal("followup", result, err)
+				}
+				count := 1
+				if accepted {
+					count = 2
+				}
+				if len(readContentCaptures(t, capture)) != count || len(team.Ledger().Entries()) != count || len(a.Results()) != count {
+					t.Fatal("unexpected native/task/ledger count")
+				}
+			})
+		}
+	}
+}
+
+func assertUnavailableContent(t *testing.T, err error) {
+	t.Helper()
+	var classified *Error
+	if !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrUnsupportedContent) || !errors.As(err, &classified) || classified.Kind != ErrUnavailable || classified.Provider != Antigravity || classified.Operation != "content" {
+		t.Fatalf("unavailable admission: %v", err)
+	}
+	assertSafeErrorTree(t, err)
+}
+
+func TestContentWrapperAvailabilityAdmission(t *testing.T) {
+	ctx, cancel := contentTestContext(t)
+	capture := filepath.Join(t.TempDir(), "capture")
+	r, config := contentFixtureRuntime(t, Antigravity, "FIXTURE_NO_CONTENT_IMAGE=1", "FIXTURE_CONTENT_CAPTURE="+capture)
+	team, err := New(Options{Backend: r, Agents: map[string]AgentConfig{"a": config}})
+	if err != nil {
 		t.Fatal(err)
 	}
-	defer r.CloseAgent(context.Background(), "a")
-	req.Content = []ContentBlock{{Type: ContentImage}}
-	err := r.ValidateContent(req)
-	var typedErr *Error
-	if !errors.Is(err, ErrUnsupportedContent) || !errors.As(err, &typedErr) || typedErr.Kind != ErrUnavailable {
-		t.Fatal(err)
+	contentTestCleanup(t, cancel, team.Close)
+	block := ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: testContentPNG(t)}}
+	result, err := contentTestRunContent(t, ctx, team, "a", block)
+	assertUnavailableContent(t, err)
+	if result.TaskID != "" {
+		t.Fatal("rejected wrapper acquired task ID")
 	}
-	s, _ := r.Capabilities("a")
-	if s.Lookup(FeatureImages).Support != SupportSupported || s.Lookup(FeatureImages).Availability != AvailabilityUnavailable {
-		t.Fatal(s)
+	outcomes := contentTestParallel(t, ctx, team, ContentTask{Agent: "a", Content: []ContentBlock{block}})
+	if len(outcomes) != 1 || outcomes[0].Result.TaskID != "" {
+		t.Fatal(outcomes)
 	}
-	// Local rejection did not invalidate the conversation.
-	req.Content = nil
-	req.Prompt = "ok"
-	if _, err := r.Run(ctx, req, nil); err != nil {
-		t.Fatal(err)
+	assertUnavailableContent(t, outcomes[0].Err)
+	if len(team.Ledger().Entries()) != 0 || team.Status().QueueStatus != (QueueStatus{}) {
+		t.Fatal("rejected wrapper accounted")
+	}
+	if _, err := os.Stat(capture); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("rejected wrapper reached model", err)
+	}
+	result, err = contentTestRun(t, ctx, team, "a", "healthy-followup")
+	if err != nil || result.Text != "healthy-followup" {
+		t.Fatal(result, err)
+	}
+	if len(readContentCaptures(t, capture)) != 1 || len(team.Ledger().Entries()) != 1 {
+		t.Fatal("unexpected wrapper accounting")
 	}
 }
