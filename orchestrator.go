@@ -53,6 +53,7 @@ type message struct {
 	cancel   context.CancelFunc
 	stop     func() bool
 	prompt   string
+	content  []ContentBlock
 	id       string
 	accepted time.Time
 	handle   *TaskHandle
@@ -243,8 +244,35 @@ func (a *Agent) Message(ctx context.Context, prompt string) (*TaskHandle, error)
 	return a.c.submit(ctx, prompt)
 }
 
+// MessageContent submits an ordered message. File inputs and bytes are validated
+// and copied before acceptance; invalid/unsupported submissions have no ledger row.
+func (a *Agent) MessageContent(ctx context.Context, blocks ...ContentBlock) (*TaskHandle, error) {
+	defer runtime.KeepAlive(a)
+	if len(blocks) == 0 {
+		return nil, ErrInvalidContent
+	}
+	return a.c.submitContent(ctx, "", blocks)
+}
+
 func (c *controller) submit(ctx context.Context, prompt string) (*TaskHandle, error) {
-	if strings.TrimSpace(prompt) == "" {
+	return c.submitContent(ctx, prompt, nil)
+}
+
+func (c *controller) submitContent(ctx context.Context, prompt string, blocks []ContentBlock) (*TaskHandle, error) {
+	var content []ContentBlock
+	if blocks != nil {
+		if prompt != "" {
+			return nil, ErrInvalidContent
+		}
+		var err error
+		content, err = snapshotContent(ctx, c.config.Directory, blocks)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkBackendContent(c.team.backend, Request{AgentID: c.id, Agent: c.config, Content: content}); err != nil {
+			return nil, err
+		}
+	} else if strings.TrimSpace(prompt) == "" {
 		return nil, errors.New("prompt cannot be empty")
 	}
 	c.mu.Lock()
@@ -258,7 +286,7 @@ func (c *controller) submit(ctx context.Context, prompt string) (*TaskHandle, er
 	workCtx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(c.ctx, cancel)
 	h := &TaskHandle{done: make(chan struct{})}
-	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, id: newID(), accepted: time.Now().UTC(), handle: h}
+	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: newID(), accepted: time.Now().UTC(), handle: h}
 	c.handles = append(c.handles, h)
 	c.queue = append(c.queue, m)
 	select {
@@ -393,6 +421,7 @@ func (c *controller) loop() {
 }
 
 func (c *controller) execute(m *message) {
+	defer func() { m.content = nil }()
 	defer m.cancel()
 	defer m.stop()
 	emit := func(e Event) {
@@ -417,7 +446,7 @@ func (c *controller) execute(m *message) {
 				return
 			}
 			emit(Event{Type: "task.started"})
-			response, runErr = c.team.backend.Run(m.ctx, Request{AgentID: c.id, Agent: copyConfig(c.config), Prompt: m.prompt}, emit)
+			response, runErr = c.team.backend.Run(m.ctx, Request{AgentID: c.id, Agent: copyConfig(c.config), Prompt: m.prompt, Content: copyContent(m.content)}, emit)
 			cost = estimate(response.Accounting, c.baseline, c.ran, c.config, c.team.prices)
 			c.baseline = clone(response.Accounting)
 			c.ran = true
@@ -516,6 +545,22 @@ func (o *Orchestrator) Run(ctx context.Context, name, prompt string) (Result, er
 	return h.Wait(context.Background())
 }
 
+// RunContent uses the orchestrator-owned conversation for an ordered message.
+func (o *Orchestrator) RunContent(ctx context.Context, name string, blocks ...ContentBlock) (Result, error) {
+	if len(blocks) == 0 {
+		return Result{}, ErrInvalidContent
+	}
+	c, err := o.wrapper(ctx, name)
+	if err != nil {
+		return Result{}, err
+	}
+	h, err := c.submitContent(ctx, "", blocks)
+	if err != nil {
+		return Result{}, err
+	}
+	return h.Wait(context.Background())
+}
+
 // Parallel submits in input order, then waits for every accepted message.
 func (o *Orchestrator) Parallel(ctx context.Context, tasks ...Task) []Outcome {
 	outcomes := make([]Outcome, len(tasks))
@@ -530,6 +575,30 @@ func (o *Orchestrator) Parallel(ctx context.Context, tasks ...Task) []Outcome {
 	for i, h := range handles {
 		if h != nil {
 			outcomes[i].Result, outcomes[i].Err = h.Wait(context.Background())
+		}
+	}
+	return outcomes
+}
+
+// ParallelContent submits ordered content messages in input order, then waits
+// for every accepted task. Each rejected submission has no ledger row.
+func (o *Orchestrator) ParallelContent(ctx context.Context, tasks ...ContentTask) []Outcome {
+	outcomes := make([]Outcome, len(tasks))
+	handles := make([]*TaskHandle, len(tasks))
+	for i, task := range tasks {
+		if len(task.Content) == 0 {
+			outcomes[i].Err = ErrInvalidContent
+			continue
+		}
+		c, err := o.wrapper(ctx, task.Agent)
+		if err == nil {
+			handles[i], err = c.submitContent(ctx, "", task.Content)
+		}
+		outcomes[i].Err = err
+	}
+	for i, handle := range handles {
+		if handle != nil {
+			outcomes[i].Result, outcomes[i].Err = handle.Wait(context.Background())
 		}
 	}
 	return outcomes

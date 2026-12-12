@@ -36,11 +36,28 @@ A message's context controls queued and running work. A wait's context stops onl
 
 `team.Run(ctx, name, prompt)` uses an orchestrator-owned instance for that name and waits for one message. `Parallel(ctx, tasks...)` submits in input order and returns all outcomes in input order. A failure does not cancel siblings. Explicit `Start` instances and wrapper instances have separate conversations. Initialization failure rejects the submission before any task is accepted.
 
-Set `Options.QueueCapacity` to a positive value to bound queued messages **per instance**; zero keeps the unlimited default. The bound includes the head while it waits for execution capacity, and excludes turns holding execution slots or finalizing their outcome. Submission is fail-fast: `errors.Is(err, agents.ErrQueueFull)` identifies rejection before a task, handle, or ledger row exists. A canceled accepted message retains its place and queue capacity until FIFO processing records its cancellation. A message submitted with an already-canceled context is still accepted for accounting when capacity is available; a full queue rejects it. `Run` and `Parallel` expose the same submission errors.
+Set `Options.QueueCapacity` to a positive value to bound queued messages **per instance**; zero keeps the unlimited default. The bound includes the head while it waits for execution capacity, and excludes turns holding execution slots or finalizing their outcome. Submission is fail-fast: `errors.Is(err, agents.ErrQueueFull)` identifies rejection before a task, handle, or ledger row exists. A canceled accepted message retains its place and queue capacity until FIFO processing records its cancellation. A string message submitted with an already-canceled context is still accepted for accounting when capacity is available; a full queue rejects it. `Run` and `Parallel` expose the same submission errors. Content submissions also require successful validation and snapshot preparation before acceptance.
 
 `Options.ProviderConcurrency` adds positive limits by provider, for example `map[agents.Provider]int{agents.Codex: 2, agents.Claude: 1}`. Omitted providers have no extra cap. Provider and global capacity are granted together; provider-blocked work reserves no global slot. Admission follows arrival order among eligible instance heads, while provider-blocked heads can be bypassed. Each instance keeps its own FIFO order; cross-instance submission order is not promised. Limits cover turns, including streamed-output completion and output validation, rather than agent initialization or idle harnesses.
 
 `agent.Status()` returns that instance's logical ID, name, provider, shutdown flag, and `Queued`, `Running`, and `Finalizing` counts. `team.Status()` returns the same counts for all owned instances and each provider in one synchronized snapshot. `Running` means holding execution slots; `Finalizing` means writing accounting or delivering the terminal lifecycle event after releasing those slots. Completed history is excluded, and released instances disappear from team snapshots; a retained closed agent still reports its final zero counts. Returned maps and slices are independent copies. Queue limits do not bound retained results or ledger history.
+
+## Images and resources
+
+Use `agent.MessageContent`, `team.RunContent`, or `team.ParallelContent` with `ContentTask` for ordered text, image, embedded-resource and resource-link blocks. Existing string methods and the original `Task` type keep their behavior.
+
+```go
+result, err := team.RunContent(ctx, "builder",
+    agents.ContentBlock{Type: agents.ContentText, Text: "Review this UI screenshot."},
+    agents.ContentBlock{Type: agents.ContentImage, Image: &agents.ImageContent{
+        MediaType: "image/png", Path: "screenshot.png",
+    }},
+)
+```
+
+Images accept PNG/JPEG/GIF bytes (`Data`) or a regular file (`Path`). Files resolve against the agent directory and are read into bounded copies before acceptance. Caller changes after submission returns cannot alter a queued message. The SDK does not download resource references. `ErrInvalidContent` identifies invalid input; `ErrUnsupportedContent` identifies unavailable transport or unsupported content forms. These rejections send no model prompt and create no ledger row. Actual model acceptance remains provider-specific.
+
+See the [content semantics and provider table](sdks/content.md). `go run ./examples/screenshot` demonstrates a screenshot review offline; `-live -runtime .runtime -provider codex -image screenshot.png` uses a prepared native agent and consumes quota.
 
 ## Native setup and login
 

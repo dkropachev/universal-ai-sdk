@@ -17,6 +17,10 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 			Version string `json:"version"`
 		} `json:"agentInfo"`
 		AgentCapabilities struct {
+			Prompt struct {
+				Image           bool `json:"image"`
+				EmbeddedContext bool `json:"embeddedContext"`
+			} `json:"promptCapabilities"`
 			MCP struct {
 				HTTP bool `json:"http"`
 			} `json:"mcpCapabilities"`
@@ -35,6 +39,7 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 	if init.ProtocolVersion != 1 || init.AgentInfo.Version != "1.5.28" {
 		return errors.New("unsupported Antigravity ACP binding")
 	}
+	n.promptImages, n.promptResources = init.AgentCapabilities.Prompt.Image, init.AgentCapabilities.Prompt.EmbeddedContext
 	if n.config.Instructions != "" && !init.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append {
 		return errors.New("Antigravity does not advertise prompt-append support")
 	}
@@ -104,7 +109,7 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 	}
 	return nil
 }
-func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit func(Event)) (response Response, err error) {
+func (n *nativeAgent) runAntigravity(ctx context.Context, input []map[string]any, emit func(Event)) (response Response, err error) {
 	var answer strings.Builder
 	defer func() { response.Text = answer.String() }()
 	output := newNativeOutput(emit)
@@ -123,7 +128,7 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, prompt string, emit fu
 	done := make(chan completed, 1)
 	go func() {
 		var value result
-		err := n.conn.call(ctx, "session/prompt", map[string]any{"sessionId": n.conversation, "prompt": []map[string]any{{"type": "text", "text": prompt}}}, &value)
+		err := n.conn.call(ctx, "session/prompt", map[string]any{"sessionId": n.conversation, "prompt": input}, &value)
 		done <- completed{value, err}
 	}()
 	consume := func(f wireFrame) error {
