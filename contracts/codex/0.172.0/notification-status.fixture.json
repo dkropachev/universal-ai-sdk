@@ -1,0 +1,36 @@
+[
+  {
+    "jsonrpc": "2.0",
+    "method": "remoteControl/status/changed",
+    "params": {
+      "installationId": "private-installation-sentinel",
+      "serverName": "private-server-sentinel",
+      "environmentId": null,
+      "status": "disabled"
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "method": "mcpServer/startupStatus/updated",
+    "params": {
+      "name": "universal",
+      "environmentId": null,
+      "threadId": "fixture-root",
+      "status": "starting",
+      "error": null,
+      "failureReason": null
+    }
+  },
+  {
+    "jsonrpc": "2.0",
+    "method": "mcpServer/startupStatus/updated",
+    "params": {
+      "name": "universal",
+      "environmentId": null,
+      "threadId": "fixture-root",
+      "status": "ready",
+      "error": null,
+      "failureReason": null
+    }
+  }
+]

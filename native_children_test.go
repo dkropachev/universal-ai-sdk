@@ -65,6 +65,9 @@ func fixtureNativeChildren(p Provider, prompt, root, turn, endpoint, token strin
 		}
 		time.Sleep(time.Millisecond)
 	}
+	if p == Codex {
+		fixtureCodexStringStatuses(root, send)
+	}
 	if p == Claude {
 		task("task_started", map[string]any{"task_type": "local_agent", "subagent_type": "general-purpose", "tool_use_id": "private-spawn", "description": "private-description-sentinel"})
 		task("task_progress", map[string]any{"usage": map[string]any{"total_tokens": 3, "tool_uses": 1, "duration_ms": 5}})
@@ -72,6 +75,18 @@ func fixtureNativeChildren(p Provider, prompt, root, turn, endpoint, token strin
 		notify("thread/started", map[string]any{"thread": map[string]any{"id": child, "parentThreadId": root, "sessionId": "private-child-session"}})
 		notify("turn/started", map[string]any{"threadId": child, "turn": map[string]any{"id": "private-child-turn", "status": "inProgress"}})
 		notify("thread/tokenUsage/updated", map[string]any{"threadId": child, "turnId": "private-child-turn", "tokenUsage": map[string]any{"total": map[string]any{"totalTokens": 3}}})
+	}
+	if path := os.Getenv("FIXTURE_CHILD_TOOL_RELEASE"); path != "" {
+		deadline := time.Now().Add(10 * time.Second)
+		for {
+			if _, err := os.Stat(path); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				os.Exit(22)
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}
 	reply := fixtureOriginHTTP(endpoint, token, "child", map[string]any{"name": "child_tool", "arguments": map[string]any{}, "_meta": map[string]any{"threadId": child, "sessionId": "private-child-session"}})
 	if reply.Rejected {

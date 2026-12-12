@@ -206,6 +206,9 @@ func TestNativeFixture(t *testing.T) {
 			} else {
 				reply(map[string]any{})
 			}
+			if p == Codex {
+				fixtureCodexStringStatuses("", send)
+			}
 		case "initialized":
 		case "account/read":
 			if string(params["refreshToken"]) != "true" {
@@ -242,6 +245,7 @@ func TestNativeFixture(t *testing.T) {
 			headers := object(mcp["http_headers"])
 			_ = json.Unmarshal(headers["Authorization"], &token)
 			token = strings.TrimPrefix(token, "Bearer ")
+			fixtureCodexStringStatuses(session, send)
 			reply(map[string]any{"thread": map[string]any{"id": session}, "model": "test"})
 		case "session/new":
 			if !initSeen {
@@ -281,6 +285,9 @@ func TestNativeFixture(t *testing.T) {
 				reply(map[string]any{"turn": map[string]any{"id": turn}})
 			} else {
 				prompt = fixtureContentText(p, params["prompt"])
+			}
+			if p == Codex {
+				fixtureCodexStringStatuses(session, send)
 			}
 			if fixtureNativeChildren(p, prompt, session, turn, endpoint, token, send) {
 				continue

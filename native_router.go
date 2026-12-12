@@ -369,6 +369,24 @@ func (r *nativeRouter) update(kind string, c *nativeChildRecord) NativeChildEven
 	c.last = string(raw)
 	return NativeChildEvent{Kind: kind, Child: &v}
 }
+
+// parentCycle checks the complete private chain before either direct assignment
+// or deferred repair publishes a host parent link. A bounded traversal also
+// rejects a pre-existing loop in the proposed parent's chain.
+func (r *nativeRouter) parentCycle(c *nativeChildRecord, key string) bool {
+	for depth := 0; key != "" && depth <= len(r.children); depth++ {
+		if key == c.key {
+			return true
+		}
+		p := r.children[key]
+		if p == nil {
+			return false
+		}
+		key = p.parent
+	}
+	return key != ""
+}
+
 func (r *nativeRouter) parent(c *nativeChildRecord, key string, root bool) {
 	if root {
 		c.value.AncestryKnown = true
@@ -377,9 +395,6 @@ func (r *nativeRouter) parent(c *nativeChildRecord, key string, root bool) {
 		return
 	}
 	if key == "" {
-		if root {
-			c.value.AncestryKnown = true
-		}
 		return
 	}
 	if c.parent != key && c.value.AncestryKnown {
@@ -388,6 +403,12 @@ func (r *nativeRouter) parent(c *nativeChildRecord, key string, root bool) {
 		c.value.Uncertain = true
 	}
 	c.parent = key
+	if r.parentCycle(c, key) {
+		c.value.AncestryKnown = false
+		c.value.ParentChildID = ""
+		c.value.Uncertain = true
+		return
+	}
 	if p := r.children[key]; p != nil && p.known && p != c {
 		c.value.ParentChildID = p.value.ChildID
 		c.value.AncestryKnown = true
@@ -399,25 +420,8 @@ func (r *nativeRouter) repairParents() []NativeChildEvent {
 		changed := false
 		for _, c := range r.children {
 			if !c.value.AncestryKnown && c.parent != "" && r.knownThread(c.parent) {
-				if c.parent == c.key {
-					c.value.Uncertain = true
-					continue
-				}
 				// A contradictory cycle is incomplete evidence, never public ancestry.
-				key := c.parent
-				cycle := false
-				for depth := 0; depth < len(r.children); depth++ {
-					p := r.children[key]
-					if p == nil {
-						break
-					}
-					if p.parent == c.key {
-						cycle = true
-						break
-					}
-					key = p.parent
-				}
-				if cycle {
+				if r.parentCycle(c, c.parent) {
 					c.value.Uncertain = true
 					continue
 				}

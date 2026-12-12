@@ -169,11 +169,13 @@ func TestNativeChildrenIndependentAccountingAndBorrowedDetach(t *testing.T) {
 	c.State = NativeChildCompleted
 	c.Terminal = true
 	b.push(c.AgentID, c)
-	follow, err := a.Message(context.Background(), "done")
+	followCtx, cancelFollow := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancelFollow()
+	follow, err := a.Message(followCtx, "done")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = follow.Wait(context.Background()); err != nil {
+	if _, err = follow.Wait(followCtx); err != nil {
 		t.Fatal(err)
 	}
 	rows := o.Ledger().Entries()

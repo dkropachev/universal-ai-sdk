@@ -66,6 +66,14 @@ func (r *nativeRouter) codexRun(c *nativeChildRecord, turn string, start bool) (
 	return true, nil
 }
 func (r *nativeRouter) codex(f wireFrame) ([]NativeChildEvent, bool, bool, error) {
+	// Notification payloads are method-specific unions. Unrelated methods such
+	// as remote-control and MCP startup use status:string, not ThreadStatus.
+	// Leave those frames to the existing parent collector without child decoding.
+	switch f.Method {
+	case "item/started", "item/completed", "thread/started", "turn/started", "turn/completed", "thread/status/changed", "thread/tokenUsage/updated", "thread/closed":
+	default:
+		return nil, false, false, nil
+	}
 	var p codexChildFrame
 	if json.Unmarshal(f.Params, &p) != nil {
 		return nil, false, false, typed(ErrProtocolFailure, "malformed Codex observation")

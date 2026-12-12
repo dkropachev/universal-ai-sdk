@@ -41,7 +41,8 @@
     "lib.rs": "b2e13ff8723a112318156348d7ad17a64347809ef326eb6e9aa3167cbdc053b5",
     "thread_lifecycle.rs": "20af46cec30640ab7221c75bcf6d279dec48d29e3536e3d67259fd0fb5532cfb",
     "completion.rs": "e6ea2f743596e78b54265d8c7ef39dfe271d38a039137100464a682c5bdd5d10",
-    "mcp_tool_call.rs": "db59b92566d84653e98948646fdeb37efe42f5e95dbc4c36ca9d29a3b9f4b088"
+    "mcp_tool_call.rs": "db59b92566d84653e98948646fdeb37efe42f5e95dbc4c36ca9d29a3b9f4b088",
+    "bespoke_event_handling.rs": "79ef188d96ddce28ab13904bb2f849f51f1c4731a43c9a0a7c61c7117ba9e582"
   },
   "lifetime": "lib.rs thread-created listener and thread_lifecycle.rs event routing continue outside parent turns; lag skips resynchronization",
   "childIdentity": [
@@ -59,5 +60,21 @@
     "prompts",
     "names",
     "raw errors"
-  ]
+  ],
+  "unrelatedStatusNotifications": {
+    "remoteControl/status/changed": {
+      "schema": "RemoteControlStatusChangedNotification.json",
+      "sha256": "56aa1d58294238557cd8b16199909c2c157a7542b9259ef2deddf40fe4c02c91"
+    },
+    "mcpServer/startupStatus/updated": {
+      "schema": "McpServerStatusUpdatedNotification.json",
+      "sha256": "ff3f2ee3479f51b12a71ab1bb721c8d9c37edd0352a910b6bb4eae49b7dd67ae"
+    }
+  },
+  "unrelatedStatusHandling": "Payloads are decoded by method; unrelated status:string notifications preserve existing parent handling and never enter the child ThreadStatus object decoder.",
+  "unrelatedStatusProducers": {
+    "lib.rs:1293-1305": "RemoteControlStatusChanged after initialization",
+    "bespoke_event_handling.rs:224-251": "McpServerStatusUpdated with thread ID and string startup status"
+  },
+  "ancestryConflicts": "Conflicting self/ancestor links are uncertain and never published as known cyclic ancestry, including already-known parents and deferred repair; no normal-producer cycle claim."
 }
