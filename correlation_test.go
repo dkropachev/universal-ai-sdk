@@ -64,19 +64,35 @@ func TestCorrelationConcurrentInstancesAndSnapshots(t *testing.T) {
 	if len(requests) != 2 {
 		t.Fatal("same-name instances share identity")
 	}
-	snapshot := team.Status()
+	snapshot := team.DetailedStatus()
 	if snapshot.Running != 2 || len(snapshot.Agents) != 2 {
 		t.Fatalf("snapshot: %+v", snapshot)
 	}
+	legacy := team.Status()
+	if legacy.QueueStatus != snapshot.QueueStatus || !reflect.DeepEqual(legacy.Providers, snapshot.Providers) {
+		t.Fatalf("detailed counters disagree with legacy snapshot: %+v %+v", snapshot, legacy)
+	}
+	legacyByID := make(map[string]AgentStatus)
+	for _, row := range legacy.Agents {
+		legacyByID[row.AgentID] = row
+	}
 	for _, row := range snapshot.Agents {
+		if row.AgentStatus != legacyByID[row.AgentID] {
+			t.Fatalf("detailed instance counters disagree: %+v", row)
+		}
 		r := requests[row.AgentID]
 		if len(row.Tasks) != 1 || row.Tasks[0].TaskID != r.TaskID || row.Tasks[0].Correlation != r.Correlation || row.Tasks[0].State != "running" {
 			t.Fatalf("snapshot/request mismatch: %+v %+v", row, r)
 		}
 	}
+	// Provider rows and task slices are owned copies of the locked snapshot.
+	snapshot.Providers[Codex] = QueueStatus{}
+	if team.DetailedStatus().Providers[Codex].Running != 2 {
+		t.Fatal("detailed provider snapshot aliases scheduler state")
+	}
 	// Returned task slices are owned snapshots, not the scheduler's storage.
 	snapshot.Agents[0].Tasks[0].WorkID = "mutated"
-	if team.Status().Agents[0].Tasks[0].WorkID == "mutated" {
+	if team.DetailedStatus().Agents[0].Tasks[0].WorkID == "mutated" {
 		t.Fatal("snapshot aliases scheduler state")
 	}
 	close(release)
@@ -104,7 +120,7 @@ func TestCorrelationConcurrentInstancesAndSnapshots(t *testing.T) {
 			t.Fatalf("event attribution: %+v", event)
 		}
 	}
-	if a.Status().Running != 0 || len(a.Status().Tasks) != 0 || len(b.Status().Tasks) != 0 {
+	if a.Status().Running != 0 || len(a.DetailedStatus().Tasks) != 0 || len(b.DetailedStatus().Tasks) != 0 {
 		t.Fatal("completed tasks remain active")
 	}
 }
@@ -244,7 +260,7 @@ func TestCorrelationContentQueuedAndFinalizing(t *testing.T) {
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	var a *Agent
-	var terminalSnapshots []AgentStatus
+	var terminalSnapshots []AgentDetails
 	var terminalMu sync.Mutex
 	team, err := New(Options{Agents: map[string]AgentConfig{"a": {Provider: Codex}},
 		Backend: correlationContentBackend{backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
@@ -260,7 +276,7 @@ func TestCorrelationContentQueuedAndFinalizing(t *testing.T) {
 		})}, OnEvent: func(e Event) {
 			if e.Type == "task.completed" || e.Type == "task.cancelled" {
 				// Reentrant snapshots use the same identity and finalization state.
-				snapshot := a.Status()
+				snapshot := a.DetailedStatus()
 				terminalMu.Lock()
 				terminalSnapshots = append(terminalSnapshots, snapshot)
 				terminalMu.Unlock()
@@ -288,7 +304,7 @@ func TestCorrelationContentQueuedAndFinalizing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot := a.Status()
+	snapshot := a.DetailedStatus()
 	if snapshot.Running != 1 || snapshot.Queued != 1 || len(snapshot.Tasks) != 2 {
 		t.Fatalf("queued snapshot: %+v", snapshot)
 	}
@@ -373,7 +389,7 @@ func TestCorrelationRejectsMalformedUTF8BeforeAcceptance(t *testing.T) {
 	if runs.Load() != 0 || events.Load() != 0 || len(a.Results()) != 0 || len(team.Ledger().Entries()) != 0 {
 		t.Fatalf("rejected labels caused work/accounting: runs=%d events=%d results=%v ledger=%v", runs.Load(), events.Load(), a.Results(), team.Ledger().Entries())
 	}
-	if status := a.Status(); status.QueueStatus != (QueueStatus{}) || len(status.Tasks) != 0 {
+	if status := a.DetailedStatus(); status.QueueStatus != (QueueStatus{}) || len(status.Tasks) != 0 {
 		t.Fatalf("rejection changed snapshot: %+v", status)
 	}
 }
@@ -417,7 +433,7 @@ func TestCorrelationUnicodeRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			// A task handle does not retain its Agent owner after the final Status
+			// A task handle does not retain its Agent owner after the final DetailedStatus
 			// call. Keep ownership through task completion and persistence checks.
 			defer runtime.KeepAlive(a)
 			var h *TaskHandle
@@ -438,7 +454,7 @@ func TestCorrelationUnicodeRoundTrip(t *testing.T) {
 			if request.Correlation != correlation {
 				t.Fatalf("request labels changed: %+v", request)
 			}
-			status := a.Status()
+			status := a.DetailedStatus()
 			if len(status.Tasks) != 1 || status.Tasks[0].Correlation != correlation || status.Tasks[0].TaskID != request.TaskID {
 				t.Fatalf("snapshot labels changed: %+v", status)
 			}

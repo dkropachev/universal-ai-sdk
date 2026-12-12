@@ -36,6 +36,15 @@ func main(){
  if err:=a.Wait(ctx);err!=nil{panic(err)}
  if len(a.Results())!=1{panic("missing outcome")}
  if s:=a.Status();s.AgentID==""||s.Agent!="builder"||s.QueueStatus!=(agents.QueueStatus{}){panic("invalid instance snapshot")}
+ before:=a.Status()
+ if before!=a.Status(){panic("instance status equality changed")}
+ keyed:=map[agents.AgentStatus]string{before:"owned"}
+ if keyed[a.Status()]!="owned"{panic("instance status map key changed")}
+ positional:=agents.AgentStatus{agents.QueueStatus{},before.AgentID,before.Agent,before.Provider,before.Closed}
+ if positional!=before{panic("instance status shape changed")}
+ detail:=a.DetailedStatus()
+ if detail.AgentStatus!=before||len(detail.Tasks)!=0{panic("invalid detailed instance snapshot")}
+ if detail:=team.DetailedStatus();len(detail.Agents)!=1||detail.Agents[0].AgentStatus!=before||detail.QueueStatus!=(agents.QueueStatus{}){panic("invalid detailed workload snapshot")}
  if s:=team.Status();len(s.Agents)!=1||s.QueueStatus!=(agents.QueueStatus{}){panic("invalid workload snapshot")}
  if _,err:=team.Run(ctx,"builder","wrapper");err!=nil{panic(err)}
  if outcomes:=team.Parallel(ctx,agents.Task{Agent:"builder",Prompt:"follow-up"});outcomes[0].Err!=nil{panic(outcomes[0].Err)}

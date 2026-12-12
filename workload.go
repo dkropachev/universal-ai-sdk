@@ -25,11 +25,10 @@ type QueueStatus struct {
 // SDK identity, never a native conversation ID. Closed means shutdown has begun.
 type AgentStatus struct {
 	QueueStatus
-	Tasks    []TaskStatus `json:"tasks,omitempty"`
-	AgentID  string       `json:"agentId"`
-	Agent    string       `json:"agent"`
-	Provider Provider     `json:"provider"`
-	Closed   bool         `json:"closed"`
+	AgentID  string   `json:"agentId"`
+	Agent    string   `json:"agent"`
+	Provider Provider `json:"provider"`
+	Closed   bool     `json:"closed"`
 }
 
 // WorkloadStatus is an independent snapshot of currently owned instances. Totals,
@@ -38,6 +37,22 @@ type AgentStatus struct {
 type WorkloadStatus struct {
 	QueueStatus
 	Agents    []AgentStatus            `json:"agents"`
+	Providers map[Provider]QueueStatus `json:"providers"`
+}
+
+// AgentDetails adds accepted-task identities to the comparable AgentStatus.
+// Tasks are independent copies, sorted by TaskID, and exclude completed work.
+type AgentDetails struct {
+	AgentStatus
+	Tasks []TaskStatus `json:"tasks,omitempty"`
+}
+
+// WorkloadDetails reports counts, instance identities, and unfinished task
+// identities from the same locked instant. Agents are sorted by AgentID.
+// Returned task slices and provider maps are independent copies.
+type WorkloadDetails struct {
+	QueueStatus
+	Agents    []AgentDetails           `json:"agents"`
 	Providers map[Provider]QueueStatus `json:"providers"`
 }
 
@@ -54,8 +69,8 @@ type TaskStatus struct {
 	State  string `json:"state"`
 }
 
-func (a *agentWork) snapshot() AgentStatus {
-	row := a.status
+func (a *agentWork) snapshot() AgentDetails {
+	row := AgentDetails{AgentStatus: a.status}
 	for _, task := range a.tasks {
 		row.Tasks = append(row.Tasks, task)
 	}
@@ -244,6 +259,16 @@ func (a *Agent) Status() AgentStatus {
 	w := a.c.team.work
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	return a.c.work.status
+}
+
+// DetailedStatus returns this instance's synchronized counters and accepted
+// task identities, including after closure. Status retains its comparable shape.
+func (a *Agent) DetailedStatus() AgentDetails {
+	defer runtime.KeepAlive(a)
+	w := a.c.team.work
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	return a.c.work.snapshot()
 }
 
@@ -259,6 +284,25 @@ func (o *Orchestrator) Status() WorkloadStatus {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	status := WorkloadStatus{Agents: make([]AgentStatus, 0, len(w.agents)), Providers: make(map[Provider]QueueStatus)}
+	for _, a := range w.agents {
+		row := a.status
+		status.Agents = append(status.Agents, row)
+		addQueueStatus(&status.QueueStatus, row.QueueStatus)
+		provider := status.Providers[row.Provider]
+		addQueueStatus(&provider, row.QueueStatus)
+		status.Providers[row.Provider] = provider
+	}
+	sort.Slice(status.Agents, func(i, j int) bool { return status.Agents[i].AgentID < status.Agents[j].AgentID })
+	return status
+}
+
+// DetailedStatus returns one synchronized snapshot of this orchestrator's
+// workload, with the accepted task identities for every owned instance.
+func (o *Orchestrator) DetailedStatus() WorkloadDetails {
+	w := o.work
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	status := WorkloadDetails{Agents: make([]AgentDetails, 0, len(w.agents)), Providers: make(map[Provider]QueueStatus)}
 	for _, a := range w.agents {
 		row := a.snapshot()
 		status.Agents = append(status.Agents, row)

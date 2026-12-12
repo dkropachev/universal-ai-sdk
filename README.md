@@ -296,11 +296,14 @@ ordered content message. Existing `Message`, `MessageContent`, `Run`, and
 receive copied labels and the accepted `TaskID` in `Request`; event identity is
 stamped by the SDK even if the backend supplies different labels.
 
-`Agent.Status().Tasks` and each row in `team.Status().Agents` contain independent
-snapshots of unfinished tasks, sorted by `TaskID`. Each task has its correlation
+`Agent.DetailedStatus().Tasks` and each row in `team.DetailedStatus().Agents`
+contain independent snapshots of unfinished tasks, sorted by `TaskID`. Each task has its correlation
 and a `State` of `queued`, `running`, or `finalizing`, consistent with the existing
 queue counters. Completed tasks leave these snapshots; results and ledger rows
-retain their historical attribution.
+retain their historical attribution. The detailed methods return
+`AgentDetails` and `WorkloadDetails`. Existing `Status()` methods and the
+comparable `AgentStatus` value retain their original shapes and equality
+semantics.
 
 `Ledger.SummaryFor` accepts `AgentID` and embedded `Correlation` filters in
 addition to name, run, and provider. Nonempty filters combine with AND; empty
