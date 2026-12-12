@@ -172,8 +172,12 @@ func TestNativeWorkspaceCleanModifiedAndPreservePolicies(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.modified {
-				s.Modified = new(bool)
-				if !*w.Snapshot().Modified {
+				if s.Modified == nil || !*s.Modified {
+					t.Fatal("missing modified observation")
+				}
+				*s.Modified = false
+				latest := w.Snapshot()
+				if latest.Modified == nil || !*latest.Modified {
 					t.Fatal("snapshot shares modified pointer")
 				}
 			}
@@ -475,31 +479,32 @@ func TestWorkspaceReviewedContractMatchesProviderPins(t *testing.T) {
 	}
 }
 
+func workspaceGit(t *testing.T, ctx context.Context, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
 func TestNativeWorkspaceGitFixturePreservesIgnoredChangesAndCommits(t *testing.T) {
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git is required for worktree fixture")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	git := func(dir string, args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v %s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
 	repo := t.TempDir()
-	git(repo, "init", "-q")
-	git(repo, "config", "user.email", "fixture@example.invalid")
-	git(repo, "config", "user.name", "Fixture")
+	workspaceGit(t, ctx, repo, "init", "-q")
+	workspaceGit(t, ctx, repo, "config", "user.email", "fixture@example.invalid")
+	workspaceGit(t, ctx, repo, "config", "user.name", "Fixture")
 	if err := os.WriteFile(filepath.Join(repo, ".gitignore"), []byte("ignored\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	git(repo, "add", ".gitignore")
-	git(repo, "commit", "-qm", "base")
-	base := git(repo, "rev-parse", "HEAD")
+	workspaceGit(t, ctx, repo, "add", ".gitignore")
+	workspaceGit(t, ctx, repo, "commit", "-qm", "base")
+	base := workspaceGit(t, ctx, repo, "rev-parse", "HEAD")
 	for _, kind := range []string{"clean", "untracked", "ignored", "committed"} {
 		t.Run(kind, func(t *testing.T) {
 			b := nativeWorkspaceBackend()
@@ -515,8 +520,8 @@ func TestNativeWorkspaceGitFixturePreservesIgnoredChangesAndCommits(t *testing.T
 				return NativeWorkspaceReceipt{ID: r.ID, Directory: r.Directory}, nil
 			}
 			b.inspect = func(ctx context.Context, r NativeWorkspaceReceipt) (bool, error) {
-				changes := git(r.Directory, "status", "--porcelain", "--ignored")
-				head := git(r.Directory, "rev-parse", "HEAD")
+				changes := workspaceGit(t, ctx, r.Directory, "status", "--porcelain", "--ignored")
+				head := workspaceGit(t, ctx, r.Directory, "rev-parse", "HEAD")
 				return changes != "" || head != base, nil
 			}
 			b.remove = func(ctx context.Context, r NativeWorkspaceReceipt) error {
@@ -539,8 +544,8 @@ func TestNativeWorkspaceGitFixturePreservesIgnoredChangesAndCommits(t *testing.T
 					t.Fatal(err)
 				}
 				if kind == "committed" {
-					git(dir, "add", name)
-					git(dir, "commit", "-qm", "new work")
+					workspaceGit(t, ctx, dir, "add", name)
+					workspaceGit(t, ctx, dir, "commit", "-qm", "new work")
 				}
 			}
 			if err := w.Cleanup(ctx); err != nil {
@@ -624,5 +629,131 @@ func TestWorkspaceAgentReplacementDoesNotAcquireResourceLifetime(t *testing.T) {
 	}
 	if b.removes.Load() != 1 {
 		t.Fatal("explicit cleanup missing")
+	}
+}
+
+func TestWorkspaceBindRejectsInvalidConfigurationWithoutChangingOwnership(t *testing.T) {
+	cyclic := map[string]any{}
+	cyclic["sensitive-marker"] = cyclic
+	tool := func(schema map[string]any) []Tool {
+		return []Tool{{Name: "fixture", InputSchema: schema, Execute: func(context.Context, json.RawMessage) (any, error) { return nil, nil }}}
+	}
+	for _, tc := range []struct {
+		name   string
+		config AgentConfig
+		want   error
+	}{
+		{"native channel", AgentConfig{Native: map[string]any{"sensitive-marker": make(chan int)}}, ErrUnsupportedFeature},
+		{"native cycle", AgentConfig{Native: cyclic}, ErrUnsupportedFeature},
+		{"native invalid number", AgentConfig{Native: map[string]any{"value": json.Number("sensitive-marker")}}, ErrUnsupportedFeature},
+		{"output channel", AgentConfig{OutputSchema: map[string]any{"sensitive-marker": make(chan int)}}, ErrInvalidOutputSchema},
+		{"output cycle", AgentConfig{OutputSchema: cyclic}, ErrInvalidOutputSchema},
+		{"output malformed type", AgentConfig{OutputSchema: map[string]any{"type": 17}}, ErrInvalidOutputSchema},
+		{"tool channel", AgentConfig{Tools: tool(map[string]any{"type": "object", "sensitive-marker": make(chan int)})}, ErrUnsupportedFeature},
+		{"tool cycle", AgentConfig{Tools: tool(cyclic)}, ErrUnsupportedFeature},
+		{"tool malformed type", AgentConfig{Tools: tool(map[string]any{"type": 17})}, ErrUnsupportedFeature},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := nativeWorkspaceBackend()
+			w := prepareTestWorkspace(t, b, PreserveWorkspace)
+			before := w.Snapshot()
+			tc.config.Provider = Claude
+			bound, err := w.Bind(tc.config)
+			if !errors.Is(err, tc.want) || bound.Directory != "" {
+				t.Fatalf("invalid config: %+v %v", bound, err)
+			}
+			if strings.Contains(err.Error(), "sensitive-marker") {
+				t.Fatalf("configuration content in diagnostic: %v", err)
+			}
+			after := w.Snapshot()
+			if after.ID != before.ID || after.State != before.State || !after.NativeOwned || b.removes.Load() != 0 {
+				t.Fatalf("invalid binding changed ownership: %+v", after)
+			}
+		})
+	}
+}
+
+type workspaceJSONValue struct {
+	calls *atomic.Int32
+	value json.RawMessage
+}
+
+func (v workspaceJSONValue) MarshalJSON() ([]byte, error) {
+	if v.calls.Add(1) != 1 {
+		return nil, errors.New("source serializer called twice")
+	}
+	return v.value, nil
+}
+
+func TestWorkspaceBindOwnsConfigurationAndPreservesCallbacks(t *testing.T) {
+	var nativeCalls, outputCalls, toolCalls atomic.Int32
+	var inputCalls, questionCalls, approvalCalls, executeCalls int
+	input := func(context.Context, string) (string, error) { inputCalls++; return "answer", nil }
+	question := func(context.Context, QuestionRequest) (QuestionResponse, error) {
+		questionCalls++
+		return QuestionResponse{Canceled: true}, nil
+	}
+	approval := func(context.Context, ApprovalRequest) (ApprovalDecision, error) { approvalCalls++; return Deny, nil }
+	execute := func(context.Context, json.RawMessage) (any, error) { executeCalls++; return "result", nil }
+	original := AgentConfig{Provider: Claude, OnInput: input, OnQuestion: question, OnApproval: approval,
+		Native:       map[string]any{"fixture": workspaceJSONValue{calls: &nativeCalls, value: json.RawMessage(`{"level":"source"}`)}},
+		OutputSchema: map[string]any{"type": "integer", "maximum": workspaceJSONValue{calls: &outputCalls, value: json.RawMessage(`9007199254740993`)}},
+		Tools:        []Tool{{Name: "fixture", Description: "original", InputSchema: map[string]any{"type": "object", "properties": workspaceJSONValue{calls: &toolCalls, value: json.RawMessage(`{"value":{"type":"string"}}`)}}, Execute: execute}},
+	}
+	b := nativeWorkspaceBackend()
+	w := prepareTestWorkspace(t, b, PreserveWorkspace)
+	before := w.Snapshot()
+	bound, err := w.Bind(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nativeCalls.Load() != 1 || outputCalls.Load() != 1 || toolCalls.Load() != 1 {
+		t.Fatalf("repeated source serialization: %d %d %d", nativeCalls.Load(), outputCalls.Load(), toolCalls.Load())
+	}
+	// The normalized copy must also survive the ordinary public construction path
+	// without reusing user-owned marshalers or discarding its callbacks.
+	o, err := New(Options{Backend: b, Agents: map[string]AgentConfig{"worker": bound}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer o.Close()
+	if text, err := bound.OnInput(context.Background(), "question"); err != nil || text != "answer" {
+		t.Fatalf("input callback: %q %v", text, err)
+	}
+	if response, err := bound.OnQuestion(context.Background(), QuestionRequest{}); err != nil || !response.Canceled {
+		t.Fatalf("question callback: %+v %v", response, err)
+	}
+	if decision, err := bound.OnApproval(context.Background(), ApprovalRequest{}); err != nil || decision != Deny {
+		t.Fatalf("approval callback: %s %v", decision, err)
+	}
+	if value, err := bound.Tools[0].Execute(context.Background(), nil); err != nil || value != "result" {
+		t.Fatalf("tool callback: %v %v", value, err)
+	}
+	if inputCalls != 1 || questionCalls != 1 || approvalCalls != 1 || executeCalls != 1 {
+		t.Fatal("configuration callbacks were not preserved")
+	}
+	data, err := json.Marshal(bound.OutputSchema)
+	if err != nil || !strings.Contains(string(data), "9007199254740993") {
+		t.Fatalf("output schema precision: %s %v", data, err)
+	}
+	bound.Native["fixture"].(map[string]any)["level"] = "changed"
+	bound.Tools[0].InputSchema["properties"].(map[string]any)["value"].(map[string]any)["type"] = "number"
+	bound.Tools[0].Description = "changed"
+	bound.OutputSchema["maximum"] = 1
+	if original.Directory != "" || original.Tools[0].Description != "original" {
+		t.Fatal("binding changed caller configuration")
+	}
+	if _, ok := original.Native["fixture"].(workspaceJSONValue); !ok {
+		t.Fatal("binding replaced caller native value")
+	}
+	if _, ok := original.Tools[0].InputSchema["properties"].(workspaceJSONValue); !ok {
+		t.Fatal("binding replaced caller tool schema")
+	}
+	if _, ok := original.OutputSchema["maximum"].(workspaceJSONValue); !ok {
+		t.Fatal("binding replaced caller output schema")
+	}
+	after := w.Snapshot()
+	if after.ID != before.ID || after.State != "ready" || !after.NativeOwned || b.removes.Load() != 0 {
+		t.Fatalf("configuration copying changed ownership: %+v", after)
 	}
 }

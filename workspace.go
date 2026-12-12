@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -227,23 +228,71 @@ func (w *Workspace) Bind(config AgentConfig) (AgentConfig, error) {
 	if w == nil {
 		return AgentConfig{}, ErrClosed
 	}
+	s := w.Snapshot()
+	if s.State != "ready" {
+		return AgentConfig{}, typed(ErrUnavailable, "workspace is not ready")
+	}
+	if config.Directory != "" && config.Directory != s.Directory {
+		return AgentConfig{}, typed(ErrOwnershipConflict, "agent directory conflicts with workspace")
+	}
+	if s.Mode == NativeWorkspace && config.Provider != s.Provider {
+		return AgentConfig{}, typed(ErrOwnershipConflict, "agent provider conflicts with native workspace")
+	}
+	// Caller JSON marshalers and schema validation run outside the snapshot lock.
+	var err error
+	config, err = copyWorkspaceConfig(config)
+	if err != nil {
+		return AgentConfig{}, err
+	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.snapshot.State != "ready" {
 		return AgentConfig{}, typed(ErrUnavailable, "workspace is not ready")
 	}
-	if config.Directory != "" && config.Directory != w.snapshot.Directory {
-		return AgentConfig{}, typed(ErrOwnershipConflict, "agent directory conflicts with workspace")
-	}
-	if w.snapshot.Mode == NativeWorkspace && config.Provider != w.snapshot.Provider {
-		return AgentConfig{}, typed(ErrOwnershipConflict, "agent provider conflicts with native workspace")
-	}
 	path, info, err := workspaceDirectory(w.snapshot.Directory)
 	if err != nil || path != w.snapshot.Directory || !os.SameFile(w.directoryInfo, info) {
 		return AgentConfig{}, typed(ErrOwnershipConflict, "workspace directory was replaced")
 	}
-	config = copyConfig(config)
 	config.Directory = w.snapshot.Directory
+	return config, nil
+}
+
+// copyWorkspaceConfig validates caller-owned JSON before copying. Decode Native
+// and tool schemas from that same serialization so user marshalers never run
+// again during cloning; retain callbacks and the precision-preserving output
+// schema document separately.
+func copyWorkspaceConfig(config AgentConfig) (copied AgentConfig, err error) {
+	invalid := func() error {
+		return typed(ErrUnsupportedFeature, "agent configuration must contain valid JSON values and schemas")
+	}
+	defer func() {
+		if recover() != nil {
+			copied, err = AgentConfig{}, invalid()
+		}
+	}()
+	output, err := compileOutputSchema(config.OutputSchema)
+	if err != nil {
+		return AgentConfig{}, outputSchemaConfigurationError(config.Provider)
+	}
+	if output != nil {
+		config.OutputSchema = output.document
+	}
+	data, err := json.Marshal(config)
+	if err != nil {
+		return AgentConfig{}, invalid()
+	}
+	var serialized AgentConfig
+	if err = json.Unmarshal(data, &serialized); err != nil {
+		return AgentConfig{}, invalid()
+	}
+	config.Native = serialized.Native
+	config.Tools = append([]Tool(nil), config.Tools...)
+	for i := range config.Tools {
+		config.Tools[i].InputSchema = serialized.Tools[i].InputSchema
+		if err = checkToolSchema(config.Tools[i]); err != nil {
+			return AgentConfig{}, invalid()
+		}
+	}
 	return config, nil
 }
 
