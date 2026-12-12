@@ -384,6 +384,8 @@ func (l *Ledger) Summary(agent string) SpendingSummary {
 }
 
 type SpendingFilter struct {
+	Correlation
+	AgentID  string
 	Agent    string
 	RunID    string
 	Provider Provider
@@ -392,7 +394,11 @@ type SpendingFilter struct {
 func (l *Ledger) SummaryFor(filter SpendingFilter) SpendingSummary {
 	var result SpendingSummary
 	for _, entry := range l.Entries() {
-		if (filter.Agent != "" && entry.Agent != filter.Agent) || (filter.RunID != "" && entry.RunID != filter.RunID) || (filter.Provider != "" && entry.Provider != filter.Provider) {
+		if (filter.Agent != "" && entry.Agent != filter.Agent) || (filter.RunID != "" && entry.RunID != filter.RunID) || (filter.Provider != "" && entry.Provider != filter.Provider) ||
+			(filter.AgentID != "" && entry.AgentID != filter.AgentID) ||
+			(filter.CollaborationID != "" && entry.CollaborationID != filter.CollaborationID) ||
+			(filter.WorkID != "" && entry.WorkID != filter.WorkID) ||
+			(filter.Participant != "" && entry.Participant != filter.Participant) {
 			continue
 		}
 		result.Tasks++

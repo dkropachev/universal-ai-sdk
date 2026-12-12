@@ -260,3 +260,61 @@ Snapshots are independent copies with a binding version, protocol, observation t
 `SDKRuntime.Capabilities(logicalAgentID)` reads the same cache and returns `ErrUnavailable` for missing or closed agents. Prefer `Agent.Capabilities()` to keep instance identity private. Custom backends can implement optional `BackendCapabilities`; existing backends compile unchanged and otherwise return an unknown snapshot. A closed agent returns `ErrClosed`, which also matches unavailable.
 
 Recover explicitly: authenticate with `SDKRuntime.Login` when required; change unsupported input/configuration; check provider access for unavailable models or features; wait or reduce submissions after backpressure; resolve conflicting ownership/configuration before retrying initialization. A protocol failure, native interruption or lost conversation can leave execution uncertain. Inspect the outcome and start a new agent when appropriate. Conversation loss describes this SDK instance's inability to continue, not proof that a provider deleted persisted history. Accepted work is never replayed automatically; retries can duplicate effects.
+
+### Correlate shared work
+
+Every accepted message exposes its SDK instance `AgentID` on events, results,
+and spending rows. It is the same ID as `Agent.Status().AgentID`, including when
+two instances have the same configuration name. Native conversation IDs stay
+private.
+
+Use explicit per-message labels for collaboration work:
+
+```go
+handle, err := builder.MessageWithOptions(ctx, "Review the patch", agents.MessageOptions{
+    Correlation: agents.Correlation{
+        CollaborationID: "review-room",
+        WorkID:          "patch-42",
+        Participant:     "builder",
+    },
+})
+```
+
+Supply all three labels as valid UTF-8 together, or leave all empty for ordinary
+messages. Invalid UTF-8 is rejected before acceptance so JSON persistence cannot
+change the identity.
+`Participant` is a caller-assigned stable alias. Reuse it on a replacement agent
+while the SDK assigns a distinct `AgentID`; prior events and ledger rows retain
+the original instance identity. These labels express attribution and grant no
+ownership or permissions. Peer-delivery and supervisor code can submit turns
+with the same work identity using this API; it does not create those patterns
+or observe native child agents.
+
+`MessageContentWithOptions(ctx, options, blocks...)` adds the same labels to an
+ordered content message. Existing `Message`, `MessageContent`, `Run`, and
+`Parallel` calls continue to work with empty collaboration labels. Backends
+receive copied labels and the accepted `TaskID` in `Request`; event identity is
+stamped by the SDK even if the backend supplies different labels.
+
+`Agent.DetailedStatus().Tasks` and each row in `team.DetailedStatus().Agents`
+contain independent snapshots of unfinished tasks, sorted by `TaskID`. Each task has its correlation
+and a `State` of `queued`, `running`, or `finalizing`, consistent with the existing
+queue counters. Completed tasks leave these snapshots; results and ledger rows
+retain their historical attribution. The detailed methods return
+`AgentDetails` and `WorkloadDetails`. Existing `Status()` methods and the
+comparable `AgentStatus` value retain their original shapes and equality
+semantics.
+
+`Ledger.SummaryFor` accepts `AgentID` and embedded `Correlation` filters in
+addition to name, run, and provider. Nonempty filters combine with AND; empty
+fields match all values. For example:
+
+```go
+summary := team.Ledger().SummaryFor(agents.SpendingFilter{
+    AgentID: builder.Status().AgentID,
+    Correlation: agents.Correlation{CollaborationID: "review-room"},
+})
+```
+
+Old ledger rows keep absent identity fields empty and unknown costs unknown.
+A collaboration filter does not assign an identity to an old unlabelled row.

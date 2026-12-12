@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -263,6 +264,9 @@ func TestProviderConcurrencyDoesNotReserveGlobalCapacity(t *testing.T) {
 	a1, a2 := workloadAgent(t, team, ctx, "a"), workloadAgent(t, team, ctx, "a")
 	b1, b2 := workloadAgent(t, team, ctx, "b"), workloadAgent(t, team, ctx, "b")
 	g := workloadAgent(t, team, ctx, "g")
+	// Task handles do not retain Agent ownership; keep the fixture agents alive
+	// until every accepted task has completed.
+	defer runtime.KeepAlive([]*Agent{a1, a2, b1, b2, g})
 	first := workloadMessage(t, a1, ctx, "a1")
 	if got := workloadReceive(t, ctx, entered); got != "a1" {
 		t.Fatal(got)

@@ -59,6 +59,8 @@ type AgentConfig struct {
 
 // Request identifies a logical agent; native conversation state is private.
 type Request struct {
+	Correlation
+	TaskID  string
 	AgentID string
 	Agent   AgentConfig
 	Prompt  string
@@ -121,6 +123,8 @@ type Backend interface {
 }
 
 type Event struct {
+	Correlation
+	AgentID  string          `json:"agentId,omitempty"`
 	Type     string          `json:"type"`
 	TaskID   string          `json:"taskId,omitempty"`
 	Agent    string          `json:"agent,omitempty"`
@@ -141,6 +145,8 @@ type ContentTask struct {
 }
 
 type Result struct {
+	Correlation
+	AgentID  string   `json:"agentId,omitempty"`
 	TaskID   string   `json:"taskId"`
 	Agent    string   `json:"agent"`
 	Provider Provider `json:"provider"`
@@ -179,6 +185,8 @@ type Options struct {
 }
 
 type Spending struct {
+	Correlation
+	AgentID    string      `json:"agentId,omitempty"`
 	TaskID     string      `json:"taskId"`
 	RunID      string      `json:"runId"`
 	Agent      string      `json:"agent"`
