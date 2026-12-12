@@ -20,6 +20,8 @@ const (
 	ErrBackpressure           ErrorKind = "backpressure"
 	ErrOwnershipConflict      ErrorKind = "ownership_conflict"
 	ErrInterrupted            ErrorKind = "interrupted"
+	ErrBudgetExhausted        ErrorKind = "budget_exhausted"
+	ErrBudgetUnknownCost      ErrorKind = "budget_unknown_cost"
 )
 
 func (k ErrorKind) Error() string {
@@ -42,6 +44,10 @@ func (k ErrorKind) Error() string {
 		return "ownership conflict"
 	case ErrInterrupted:
 		return "interrupted"
+	case ErrBudgetExhausted:
+		return "spending admission allowance exhausted"
+	case ErrBudgetUnknownCost:
+		return "spending admission denied by unknown-cost policy"
 	default:
 		return "native failure; inspect the native application locally"
 	}

@@ -45,6 +45,12 @@ func main(){
  if outcomes:=rich.ParallelContent(ctx,agents.ContentTask{Agent:"builder",Content:blocks});outcomes[0].Err!=nil{panic(outcomes[0].Err)}
  owned,err:=rich.Start(ctx,"builder");if err!=nil{panic(err)};defer owned.Close()
  contentHandle,err:=owned.MessageContent(ctx,blocks...);if err!=nil{panic(err)};if _,err:=contentHandle.Wait(ctx);err!=nil{panic(err)}
+ limited,err:=agents.New(agents.Options{Backend:backend{},Agents:map[string]agents.AgentConfig{"builder":{Provider:agents.Codex}},SpendingLimits:&agents.SpendingLimits{Run:&agents.SpendingLimit{LimitUSD:1,ReservationUSD:0.1,Valuation:agents.ReportedValuation,UnknownCost:agents.DenyUnknownCost}}});if err!=nil{panic(err)};defer limited.Close()
+ eligibility,err:=limited.SpendingEligibility("builder");if err!=nil||!eligibility.Eligible||eligibility.Run.ReservedUSD!=0{panic("invalid spending snapshot")}
+ if _,err:=limited.Run(ctx,"builder","unknown cost");err!=nil{panic(err)}
+ eligibility,err=limited.SpendingEligibility("builder");if err!=nil||eligibility.Eligible||eligibility.Run.SpentUSD!=nil||eligibility.Run.UnknownTasks!=1{panic("unknown spending coerced")}
+ if _,err:=limited.Run(ctx,"builder","denied");!errors.Is(err,agents.ErrBudgetUnknownCost)||!errors.As(err,&typed){panic("untyped spending denial")}
+ _=agents.Task{"builder","positional compatibility"}
 }
 GO
 go mod tidy

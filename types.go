@@ -171,6 +171,9 @@ type Options struct {
 	ProviderConcurrency map[Provider]int
 	Prices              PriceBook
 	Ledger              *Ledger
+	// SpendingLimits optionally reserves caller forecasts before model work.
+	// Nil preserves unlimited admission and existing accounting behavior.
+	SpendingLimits *SpendingLimits
 	// OnEvent can run concurrently. Keep it quick and concurrency-safe.
 	OnEvent func(Event)
 }

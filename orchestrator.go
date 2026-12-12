@@ -102,6 +102,10 @@ func New(options Options) (*Orchestrator, error) {
 	if err := options.Prices.validate(); err != nil {
 		return nil, err
 	}
+	spending, err := newSpendingPolicy(options.SpendingLimits, options.Agents)
+	if err != nil {
+		return nil, err
+	}
 	if options.Concurrency == 0 {
 		options.Concurrency = 4
 	}
@@ -111,6 +115,7 @@ func New(options Options) (*Orchestrator, error) {
 	o := &Orchestrator{configs: make(map[string]AgentConfig), outputs: make(map[string]*outputValidator), backend: options.Backend,
 		work: newWorkload(options.QueueCapacity, options.Concurrency, options.ProviderConcurrency), prices: clone(options.Prices), ledger: options.Ledger,
 		onEvent: options.OnEvent, runID: newID(), controllers: make(map[string]*controller), wrappers: make(map[string]*controller), closeDone: make(chan struct{})}
+	o.work.spending = spending
 	_, nativeBackend := options.Backend.(*SDKRuntime)
 	for name, config := range options.Agents {
 		if strings.TrimSpace(name) == "" {
@@ -451,17 +456,28 @@ func (c *controller) execute(m *message) {
 	runErr := m.ctx.Err()
 	var cost Spending
 	ran := false
+	invoked := false
+	var reservation *spendingReservation
+	limited := len(c.team.work.spending.scopes(c.name)) > 0
 	if runErr == nil {
-		runErr = c.team.work.acquire(m.ctx, c.work)
+		reservation, runErr = c.team.work.acquire(m.ctx, c.work)
 		ran = runErr == nil
 	}
 	if ran {
 		func() {
-			defer c.team.work.finalize(c.work, true)
+			defer func() { c.team.work.finalize(c.work, true, reservation, cost, invoked) }()
 			if runErr = m.ctx.Err(); runErr != nil {
 				return
 			}
 			emit(Event{Type: "task.started"})
+			// A callback may cancel after the earlier admission check. Unlimited
+			// callers retain their existing backend cancellation contract.
+			if limited {
+				if runErr = m.ctx.Err(); runErr != nil {
+					return
+				}
+			}
+			invoked = true
 			response, runErr = c.team.backend.Run(m.ctx, Request{AgentID: c.id, Agent: copyConfig(c.config), Prompt: m.prompt, Content: copyContent(m.content)}, emit)
 			cost = estimate(response.Accounting, c.baseline, c.ran, c.config, c.team.prices)
 			c.baseline = clone(response.Accounting)
@@ -477,10 +493,15 @@ func (c *controller) execute(m *message) {
 			}
 		}()
 	} else {
-		c.team.work.finalize(c.work, false)
+		c.team.work.finalize(c.work, false, nil, cost, false)
 	}
 	if !c.ran || cost.AppliedRates == nil {
 		cost = estimate(nil, nil, false, c.config, c.team.prices)
+	}
+	if limited && !invoked {
+		// Known no-model work is different from unreported incurred usage.
+		// Denial/cancellation rows must not poison future spending eligibility.
+		cost = Spending{EstimatedUSD: USD(0), ReportedUSD: USD(0), Notes: []string{"model_work_not_started"}}
 	}
 	if m.ctx.Err() != nil {
 		runErr = errors.Join(runErr, m.ctx.Err())
@@ -488,6 +509,9 @@ func (c *controller) execute(m *message) {
 	status := "completed"
 	if runErr != nil {
 		status = "failed"
+	}
+	if !invoked && (errors.Is(runErr, ErrBudgetExhausted) || errors.Is(runErr, ErrBudgetUnknownCost)) {
+		status = "budget_denied"
 	}
 	if m.ctx.Err() != nil {
 		status = "cancelled"
