@@ -11,11 +11,15 @@ import (
 
 var (
 	ErrInvalidOutputSchema     = errors.New("invalid output schema")
-	ErrUnsupportedOutputSchema = errors.New("native provider does not support output schemas")
+	ErrUnsupportedOutputSchema = typed(ErrUnsupportedFeature, "native provider does not support output schemas")
 	ErrInvalidStructuredOutput = errors.New("invalid structured output")
 	ErrNoStructuredOutput      = errors.New("structured output is unavailable")
 	ErrDecodeStructuredOutput  = errors.New("cannot decode structured output")
 )
+
+func outputSchemaConfigurationError(p Provider) error {
+	return &Error{Kind: ErrUnsupportedFeature, Provider: safeProvider(p), Operation: "configure", message: "invalid output schema; provide a locally valid self-contained OutputSchema", cause: ErrInvalidOutputSchema}
+}
 
 type outputValidator struct {
 	schema   *jsonschema.Schema

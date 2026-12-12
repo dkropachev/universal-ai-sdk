@@ -11,6 +11,7 @@ cat > main.go <<'GO'
 package main
 import (
  "context"
+ "errors"
  agents "github.com/dkropachev/universal-ai-sdk"
 )
 type backend struct{}
@@ -21,9 +22,15 @@ func(contentBackend) ValidateContent(agents.Request)error{return nil}
 func(contentBackend) Run(ctx context.Context,r agents.Request,emit func(agents.Event))(agents.Response,error){return agents.Response{Text:r.Content[0].Text},ctx.Err()}
 func main(){
  ctx:=context.Background()
+ reviewed,err:=agents.ReviewedCapabilities(agents.Codex);if err!=nil{panic(err)}
+ if reviewed.Lookup(agents.FeatureImages).Support!=agents.SupportSupported||reviewed.Lookup(agents.FeatureFork).Support!=agents.SupportUnsupported{panic("invalid reviewed support")}
+ var typed *agents.Error
+ rejected:=error(&agents.Error{Kind:agents.ErrOwnershipConflict})
+ if !errors.Is(rejected,agents.ErrOwnershipConflict)||!errors.As(rejected,&typed){panic("typed errors unavailable")}
  team,err:=agents.New(agents.Options{Backend:backend{},QueueCapacity:2,ProviderConcurrency:map[agents.Provider]int{agents.Codex:1},Agents:map[string]agents.AgentConfig{"builder":{Provider:agents.Codex,OnApproval:func(context.Context,agents.ApprovalRequest)(agents.ApprovalDecision,error){return agents.Deny,nil}}}})
  if err!=nil{panic(err)};defer team.Close()
  a,err:=team.Start(ctx,"builder");if err!=nil{panic(err)};defer a.Close()
+ capabilities,err:=a.Capabilities();if err!=nil||capabilities.State!="unknown"||capabilities.Lookup(agents.FeatureImages).Support!=agents.SupportUnknown{panic("legacy backend capabilities")}
  h,err:=a.Message(ctx,"work");if err!=nil{panic(err)}
  if _,err:=h.Wait(ctx);err!=nil{panic(err)}
  if err:=a.Wait(ctx);err!=nil{panic(err)}

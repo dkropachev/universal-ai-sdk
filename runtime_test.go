@@ -42,6 +42,46 @@ func TestNativeFixture(t *testing.T) {
 			fmt.Fprintln(os.Stderr, "secret-credential-do-not-log")
 			os.Exit(1)
 		}
+		switch os.Getenv("FIXTURE_AUTH") {
+		case "logged_out":
+			fmt.Println(`{"loggedIn":false}`)
+			os.Exit(1)
+		case "logged_out_zero":
+			fmt.Println(`{"loggedIn":false}`)
+			return
+		case "logged_out_other_exit":
+			fmt.Println(`{"loggedIn":false,"secret":"secret-credential"}`)
+			os.Exit(2)
+		case "logged_in_nonzero":
+			fmt.Println(`{"loggedIn":true,"secret":"secret-credential"}`)
+			os.Exit(1)
+		case "logged_in_api":
+			fmt.Println(`{"loggedIn":true,"authMethod":"api_key"}`)
+			return
+		case "missing_status":
+			fmt.Println(`{"secret":"secret-credential"}`)
+			return
+		case "missing_status_nonzero":
+			fmt.Println(`{"secret":"secret-credential"}`)
+			os.Exit(1)
+		case "malformed_status":
+			fmt.Println(`not-json secret-credential`)
+			return
+		case "malformed_status_nonzero":
+			fmt.Println(`not-json secret-credential`)
+			os.Exit(1)
+		case "invalid_status_type":
+			fmt.Println(`{"loggedIn":"secret-credential"}`)
+			os.Exit(1)
+		case "status_hang":
+			fmt.Println(`{"loggedIn":false,"secret":"secret-credential"}`)
+			if path := os.Getenv("FIXTURE_AUTH_READY"); path != "" {
+				if os.WriteFile(path, nil, 0600) != nil {
+					os.Exit(9)
+				}
+			}
+			time.Sleep(time.Hour)
+		}
 		fmt.Println(`{"loggedIn":true,"authMethod":"oauth_token"}`)
 		return
 	}
@@ -118,6 +158,9 @@ func TestNativeFixture(t *testing.T) {
 			if fixtureStream(p, prompt, session, "", send, reply) {
 				continue
 			}
+			if fixtureDiscoveryFailure(p, prompt, session, "", send, f["id"]) {
+				continue
+			}
 			text := fixturePrompt(prompt, endpoint, token, send)
 			if value, ok := fixtureQuestions(p, prompt, session, "", send, decoder); ok {
 				text = value
@@ -163,7 +206,7 @@ func TestNativeFixture(t *testing.T) {
 				os.Exit(5)
 			}
 			if os.Getenv("FIXTURE_AUTH") == "expired" {
-				reply(map[string]any{"account": nil})
+				reply(map[string]any{"account": nil, "requiresOpenaiAuth": true})
 			} else {
 				kind := "chatgpt"
 				if os.Getenv("FIXTURE_API") == "1" {
@@ -214,7 +257,11 @@ func TestNativeFixture(t *testing.T) {
 					}
 				}
 			}
-			reply(map[string]any{"sessionId": session, "models": map[string]any{"availableModels": []any{map[string]any{"modelId": "test"}}}})
+			if os.Getenv("FIXTURE_NO_MODEL_CATALOG") == "1" {
+				reply(map[string]any{"sessionId": session})
+			} else {
+				reply(map[string]any{"sessionId": session, "models": map[string]any{"availableModels": []any{map[string]any{"modelId": "test"}}}})
+			}
 		case "session/set_model":
 			reply(map[string]any{})
 		case "turn/start", "session/prompt":
@@ -230,6 +277,9 @@ func TestNativeFixture(t *testing.T) {
 				prompt = fixtureContentText(p, params["prompt"])
 			}
 			if fixtureStream(p, prompt, session, turn, send, reply) {
+				continue
+			}
+			if fixtureDiscoveryFailure(p, prompt, session, turn, send, f["id"]) {
 				continue
 			}
 			text := fixturePrompt(prompt, endpoint, token, send)

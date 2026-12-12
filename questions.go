@@ -58,9 +58,9 @@ type QuestionResponse struct {
 
 var (
 	ErrQuestionInvalid     = errors.New("invalid question or answer")
-	ErrQuestionUnsupported = errors.New("unsupported question form")
-	ErrQuestionUnavailable = errors.New("question handler unavailable")
-	ErrQuestionCanceled    = errors.New("question canceled")
+	ErrQuestionUnsupported = typed(ErrUnsupportedFeature, "unsupported question form")
+	ErrQuestionUnavailable = typed(ErrUnavailable, "question handler unavailable")
+	ErrQuestionCanceled    = typed(ErrInterrupted, "question canceled")
 	ErrQuestionHandler     = errors.New("question handler failed")
 )
 

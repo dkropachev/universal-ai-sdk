@@ -3,7 +3,6 @@ package agents
 import (
 	"context"
 	"encoding/json"
-	"errors"
 )
 
 func (n *nativeAgent) initClaude(ctx context.Context) error {
@@ -19,6 +18,7 @@ func (n *nativeAgent) initClaude(ctx context.Context) error {
 func (n *nativeAgent) runClaude(ctx context.Context, input any, emit func(Event)) (response Response, err error) {
 	output := newClaudeOutput(emit)
 	lastAssistantError := false
+	lastErrorKind := ErrNativeFailure
 	defer func() {
 		if err != nil && response.Text == "" && output.output.latest != "" {
 			response.Text = output.output.text(output.output.latest)
@@ -52,33 +52,34 @@ func (n *nativeAgent) runClaude(ctx context.Context, input any, emit func(Event)
 				ParentToolUseID *string                    `json:"parent_tool_use_id"`
 			}
 			if json.Unmarshal(f.raw, &p) != nil {
-				return response, errors.New("malformed Claude event")
+				return response, typed(ErrProtocolFailure, "malformed Claude event")
 			}
 			if p.Type == "system" && p.Subtype == "init" {
 				if p.SessionID == "" {
-					return response, errors.New("Claude initialization has no conversation identifier")
+					return response, typed(ErrProtocolFailure, "Claude initialization has no conversation identifier")
 				}
 				if n.conversation != "" && n.conversation != p.SessionID {
-					return response, errors.New("Claude unexpectedly changed conversations")
+					return response, typed(ErrConversationLost, "Claude unexpectedly changed conversations")
 				}
 				n.conversation = p.SessionID
 			}
 			if p.ParentToolUseID == nil && p.SessionID == n.conversation && p.Type != "result" {
 				if p.Type == "assistant" {
 					lastAssistantError = p.AssistantError != ""
+					lastErrorKind = claudeErrorKind(p.AssistantError)
 				}
 				// Complete assistant blocks exist without partial streaming too.
 				// Retain genuine partial text on failure, while default delivery
 				// remains disabled by SDKRuntime's native event sink.
 				if n.config.StreamOutput || p.Type == "assistant" {
 					if err := output.consume(f.raw); err != nil {
-						return response, errors.New("malformed Claude output event")
+						return response, typed(ErrProtocolFailure, "malformed Claude output event")
 					}
 				}
 			}
 			if p.Type == "result" && p.ParentToolUseID == nil {
 				if p.SessionID == "" || (n.conversation != "" && p.SessionID != n.conversation) {
-					return response, errors.New("Claude result conversation mismatch")
+					return response, typed(ErrProtocolFailure, "Claude result conversation mismatch")
 				}
 				n.conversation = p.SessionID
 				// SDKResultSuccess.result is diagnostic text on API failure.
@@ -100,10 +101,20 @@ func (n *nativeAgent) runClaude(ctx context.Context, input any, emit func(Event)
 				response.Usage = p.Usage
 				response.Accounting = &NativeAccounting{Provider: Claude, Model: n.model, Usage: p.Usage, Models: p.Models, ReportedUSD: p.Cost, Cumulative: true}
 				if p.IsError || p.Subtype != "success" {
-					return response, errors.New("Claude returned a failed result; inspect native application locally")
+					return response, typed(lastErrorKind, "Claude returned a failed result; inspect native application locally")
 				}
 				return response, nil
 			}
 		}
 	}
+}
+
+func claudeErrorKind(value string) ErrorKind {
+	switch value {
+	case "authentication_failed", "cloud_credential_error":
+		return ErrAuthenticationRequired
+	case "model_not_found":
+		return ErrModelUnavailable
+	}
+	return ErrNativeFailure
 }

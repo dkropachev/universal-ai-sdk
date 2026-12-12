@@ -28,11 +28,14 @@ func (n *nativeAgent) checkContent(content []ContentBlock) error {
 		case ContentText:
 		case ContentImage:
 			if n.config.Provider == Antigravity && !n.promptImages {
-				return ErrUnsupportedContent
+				return &Error{Kind: ErrUnavailable, Provider: Antigravity, Operation: "content", cause: ErrUnsupportedContent}
 			}
 		case ContentResource:
-			if n.config.Provider == Codex || n.config.Provider == Antigravity && !n.promptResources {
+			if n.config.Provider == Codex {
 				return ErrUnsupportedContent
+			}
+			if n.config.Provider == Antigravity && !n.promptResources {
+				return &Error{Kind: ErrUnavailable, Provider: Antigravity, Operation: "content", cause: ErrUnsupportedContent}
 			}
 			if block.Resource == nil || block.Resource.MediaType == "application/octet-stream" {
 				return ErrUnsupportedContent

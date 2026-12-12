@@ -36,6 +36,7 @@ type nativeAgent struct {
 	promptImages, promptResources bool
 	gate                          sync.Mutex
 	questions                     questionState
+	capabilities                  capabilityCache
 }
 
 func mergeEnv(layers ...[]string) []string {
@@ -68,10 +69,10 @@ func envValue(env []string, key string) string {
 }
 func (r *SDKRuntime) environment(p Provider, billing BillingMode) ([]string, error) {
 	if _, ok := bindings()[p]; !ok {
-		return nil, errors.New("unsupported native provider")
+		return nil, typed(ErrUnsupportedFeature, "unsupported native provider")
 	}
 	if r.Directory == "" {
-		return nil, errors.New("SDKRuntime.Directory is required; call InstallRuntime explicitly")
+		return nil, typed(ErrUnavailable, "SDKRuntime.Directory is required; call InstallRuntime explicitly")
 	}
 	root, err := filepath.Abs(r.Directory)
 	if err != nil {
@@ -79,7 +80,7 @@ func (r *SDKRuntime) environment(p Provider, billing BillingMode) ([]string, err
 	}
 	marker, err := os.ReadFile(filepath.Join(root, ".universal-runtime"))
 	if err != nil || string(marker) != runtimeMarker {
-		return nil, errors.New("prepare/install a private native runtime before use")
+		return nil, typed(ErrUnavailable, "prepare/install a private native runtime before use")
 	}
 	state := filepath.Join(root, "state", string(p))
 	if billing == API {
@@ -91,7 +92,7 @@ func (r *SDKRuntime) environment(p Provider, billing BillingMode) ([]string, err
 	env := mergeEnv(os.Environ(), r.Env)
 	for _, key := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "ANTIGRAVITY_APP_DATA_DIR"} {
 		if envValue(r.Env, key) != "" {
-			return nil, fmt.Errorf("%s conflicts with private runtime state; set SDKRuntime.Directory", key)
+			return nil, typed(ErrOwnershipConflict, fmt.Sprintf("%s conflicts with private runtime state; set SDKRuntime.Directory", key))
 		}
 	}
 	fixed := []string{"CODEX_HOME=" + filepath.Join(root, "state", "codex"), "CLAUDE_CONFIG_DIR=" + filepath.Join(root, "state", "claude"), "ANTIGRAVITY_APP_DATA_DIR=" + filepath.Join(root, "state", "antigravity"), "DISABLE_AUTOUPDATER=1", "AGY_CLI_DISABLE_AUTO_UPDATE=1"}
@@ -114,20 +115,20 @@ func billingConflict(p Provider, billing BillingMode, env []string) error {
 		}
 	}
 	if billing == Subscription && hasAPI {
-		return errors.New("subscription billing conflicts with API/provider authentication in the environment; remove it explicitly or select API billing")
+		return typed(ErrOwnershipConflict, "subscription billing conflicts with API/provider authentication in the environment; remove it explicitly or select API billing")
 	}
 	if billing == API && !hasAPI {
-		return errors.New("API billing requires explicit API/provider credentials in SDKRuntime.Env")
+		return typed(ErrAuthenticationRequired, "API billing requires explicit API/provider credentials in SDKRuntime.Env")
 	}
 	if billing == API && p == Claude && envValue(env, "CLAUDE_CODE_OAUTH_TOKEN") != "" {
-		return errors.New("API billing conflicts with CLAUDE_CODE_OAUTH_TOKEN")
+		return typed(ErrOwnershipConflict, "API billing conflicts with CLAUDE_CODE_OAUTH_TOKEN")
 	}
 	return nil
 }
 func (r *SDKRuntime) executable(ctx context.Context, p Provider, env []string) (string, error) {
 	b, ok := bindings()[p]
 	if !ok {
-		return "", errors.New("unknown native provider")
+		return "", typed(ErrUnsupportedFeature, "unknown native provider")
 	}
 	a, err := platformArtifact(b, runtime.GOOS, runtime.GOARCH)
 	if err != nil {
@@ -144,13 +145,14 @@ func (r *SDKRuntime) executable(ctx context.Context, p Provider, env []string) (
 	return path, nil
 }
 
-func (r *SDKRuntime) Start(ctx context.Context, request Request) error {
+func (r *SDKRuntime) Start(ctx context.Context, request Request) (err error) {
+	defer func() { err = nativeFailure(request.Agent.Provider, "start", err) }()
 	if request.AgentID == "" {
-		return errors.New("logical AgentID is required")
+		return typed(ErrUnsupportedFeature, "logical AgentID is required")
 	}
 	output, err := compileOutputSchema(request.Agent.OutputSchema)
 	if err != nil {
-		return err
+		return outputSchemaConfigurationError(request.Agent.Provider)
 	}
 	if output != nil {
 		request.Agent.OutputSchema = output.document
@@ -165,7 +167,7 @@ func (r *SDKRuntime) Start(ctx context.Context, request Request) error {
 		r.agents = make(map[string]*nativeAgent)
 	}
 	if _, ok := r.agents[request.AgentID]; ok {
-		return errors.New("agent already initialized")
+		return typed(ErrOwnershipConflict, "agent already initialized")
 	}
 	billing := request.Agent.Billing
 	if billing == UnknownBilling || billing == "" {
@@ -192,6 +194,7 @@ func (r *SDKRuntime) Start(ctx context.Context, request Request) error {
 		return err
 	}
 	n := &nativeAgent{config: copyConfig(request.Agent), tools: endpoint, model: request.Agent.Model}
+	n.capabilities.snapshot, _ = ReviewedCapabilities(request.Agent.Provider)
 	startup, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	args := n.arguments(env)
@@ -218,6 +221,7 @@ func (r *SDKRuntime) Start(ctx context.Context, request Request) error {
 		endpoint.close()
 		return err
 	}
+	n.capabilityState("initialized")
 	r.agents[request.AgentID] = n
 	return nil
 }
@@ -226,15 +230,15 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	n := r.agents[request.AgentID]
 	r.mu.Unlock()
 	if n == nil {
-		return Response{}, errors.New("native agent is not initialized; use team.Start or Run")
+		return Response{}, &Error{Kind: ErrUnavailable, Operation: "run"}
 	}
 	n.gate.Lock()
 	defer n.gate.Unlock()
 	if n.failed {
-		return Response{}, errors.New("native conversation is lost or uncertain; start a new agent explicitly")
+		return Response{}, &Error{Kind: ErrConversationLost, Provider: n.config.Provider, Operation: "run"}
 	}
 	if ctx.Err() != nil {
-		return Response{}, ctx.Err()
+		return Response{}, nativeFailure(n.config.Provider, "run", ctx.Err())
 	}
 	var content []ContentBlock
 	if request.Content != nil {
@@ -302,9 +306,10 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	}
 	if err != nil {
 		n.failed = true
+		n.capabilityState("lost")
 		n.conn.close()
 	}
-	return response, err
+	return response, nativeFailure(n.config.Provider, "run", err)
 }
 func (r *SDKRuntime) CloseAgent(ctx context.Context, id string) error {
 	r.mu.Lock()
@@ -321,7 +326,7 @@ func (r *SDKRuntime) CloseAgent(ctx context.Context, id string) error {
 
 func nativeAuthStatus(ctx context.Context, path string, p Provider, env []string, billing BillingMode) error {
 	if p == Antigravity && billing == Subscription {
-		if err := checkKeyring(env); err != nil {
+		if err := checkKeyringContext(ctx, env); err != nil {
 			return err
 		}
 	}
@@ -335,38 +340,68 @@ func nativeAuthStatus(ctx context.Context, path string, p Provider, env []string
 	cmd.Env = env
 	cmd.Stderr = io.Discard
 	output, err := cmd.Output()
-	if err != nil {
-		return errors.New("native login unavailable or expired; run SDKRuntime.Login; check Linux keyring/D-Bus if applicable")
+	// A canceled probe never establishes authentication state, even if the
+	// native process wrote a valid status before it was interrupted.
+	if statusCtx.Err() != nil {
+		return statusCtx.Err()
 	}
 	if p == Claude {
+		// Pinned auth status exits 0 when logged in and 1 when logged out.
+		// Other process failures cannot establish authentication from stdout.
+		exitCode := 0
+		if err != nil {
+			var exited *exec.ExitError
+			if !errors.As(err, &exited) || exited.ExitCode() != 1 {
+				return typed(ErrUnavailable, "native login status unavailable; inspect the native application locally")
+			}
+			exitCode = 1
+		}
 		var status struct {
-			LoggedIn   bool   `json:"loggedIn"`
+			LoggedIn   *bool  `json:"loggedIn"`
 			AuthMethod string `json:"authMethod"`
 		}
-		if json.Unmarshal(output, &status) != nil || !status.LoggedIn {
-			return errors.New("Claude login unavailable or expired; run SDKRuntime.Login or explicitly provision CLAUDE_CODE_OAUTH_TOKEN")
+		if json.Unmarshal(output, &status) != nil || status.LoggedIn == nil {
+			if err != nil {
+				return typed(ErrUnavailable, "native login status unavailable; inspect the native application locally")
+			}
+			return typed(ErrProtocolFailure, "invalid native authentication status")
+		}
+		if !*status.LoggedIn && exitCode == 1 {
+			return typed(ErrAuthenticationRequired, "Claude login unavailable or expired; run SDKRuntime.Login or explicitly provision CLAUDE_CODE_OAUTH_TOKEN")
+		}
+		if err != nil {
+			return typed(ErrUnavailable, "native login status unavailable; inspect the native application locally")
+		}
+		if !*status.LoggedIn {
+			return typed(ErrProtocolFailure, "native authentication status and exit code disagree")
 		}
 		if billing == Subscription && (status.AuthMethod == "api_key" || status.AuthMethod == "apiKey") {
-			return errors.New("cached API authentication conflicts with subscription billing")
+			return typed(ErrOwnershipConflict, "cached API authentication conflicts with subscription billing")
 		}
+	} else if err != nil {
+		return typed(ErrUnavailable, "native login status unavailable; inspect the native application locally")
 	}
 	return nil
 }
-func checkKeyring(env []string) error {
+func checkKeyring(env []string) error { return checkKeyringContext(context.Background(), env) }
+func checkKeyringContext(ctx context.Context, env []string) error {
 	if envValue(env, "DBUS_SESSION_BUS_ADDRESS") == "" {
-		return errors.New("Antigravity subscription login requires a Linux D-Bus session and an unlocked Secret Service keyring; start dbus-run-session and gnome-keyring or KWallet; see https://antigravity.google/docs/cli/troubleshooting/")
+		return typed(ErrUnavailable, "Antigravity subscription login requires a Linux D-Bus session and an unlocked Secret Service keyring; start dbus-run-session and gnome-keyring or KWallet; see https://antigravity.google/docs/cli/troubleshooting/")
 	}
 	// Probe service availability without reading any secrets.
 	if _, err := exec.LookPath("dbus-send"); err != nil {
-		return errors.New("install dbus-send and a Secret Service keyring for Antigravity subscription authentication")
+		return typed(ErrUnavailable, "install dbus-send and a Secret Service keyring for Antigravity subscription authentication")
 	}
-	probeCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, "dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.NameHasOwner", "string:org.freedesktop.secrets")
 	cmd.Env = env
 	output, err := cmd.Output()
+	if probeCtx.Err() != nil {
+		return probeCtx.Err()
+	}
 	if err != nil || !strings.Contains(string(output), "boolean true") {
-		return errors.New("Linux Secret Service keyring is unavailable; start and unlock gnome-keyring or KWallet in this D-Bus session")
+		return typed(ErrUnavailable, "Linux Secret Service keyring is unavailable; start and unlock gnome-keyring or KWallet in this D-Bus session")
 	}
 	return nil
 }
@@ -389,12 +424,13 @@ type LoginOptions struct {
 
 // Login reuses valid native subscription credentials, otherwise delegates sign-in
 // to the pinned provider application. It never extracts or returns credentials.
-func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions) error {
+func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions) (err error) {
+	defer func() { err = nativeFailure(p, "login", err) }()
 	if options.Mode == "" {
 		options.Mode = LoginAutomatic
 	}
 	if options.Mode != LoginAutomatic && options.Mode != LoginHeadless {
-		return errors.New("unsupported login mode")
+		return typed(ErrUnsupportedFeature, "unsupported login mode")
 	}
 	env, err := r.environment(p, Subscription)
 	if err != nil {
@@ -410,6 +446,8 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 	if p != Codex {
 		if err := nativeAuthStatus(ctx, path, p, env, Subscription); err == nil {
 			return nil
+		} else if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return err
 		}
 	} else {
 		n := &nativeAgent{config: AgentConfig{Provider: Codex}}
@@ -424,11 +462,17 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 		if err == nil {
 			return nil
 		}
-	}
-	if p == Antigravity {
-		if err := checkKeyring(env); err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return err
 		}
+	}
+	if p == Antigravity {
+		if err := checkKeyringContext(ctx, env); err != nil {
+			return err
+		}
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	var args []string
 	switch p {
@@ -439,7 +483,7 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 		}
 	case Claude:
 		if options.Mode == LoginHeadless {
-			return errors.New("Claude 2.1.337 has no device-auth login command; run native setup-token on an interactive machine and explicitly provision CLAUDE_CODE_OAUTH_TOKEN, then call Login again")
+			return typed(ErrUnsupportedFeature, "Claude 2.1.337 has no device-auth login command; run native setup-token on an interactive machine and explicitly provision CLAUDE_CODE_OAUTH_TOKEN, then call Login again")
 		}
 		args = []string{"auth", "login", "--claudeai"}
 	case Antigravity:
@@ -448,7 +492,7 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 			args = append(args, "--no-browser")
 		}
 	default:
-		return errors.New("unsupported provider")
+		return typed(ErrUnsupportedFeature, "unsupported provider")
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = env
@@ -465,7 +509,7 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 		cmd.Stderr = os.Stderr
 	}
 	if err := cmd.Run(); err != nil {
-		return errors.New("native login failed; inspect the native terminal output")
+		return errors.Join(typed(ErrNativeFailure, "native login failed; inspect the native terminal output"), ctx.Err())
 	}
 	if p != Codex {
 		return nativeAuthStatus(ctx, path, p, env, Subscription)

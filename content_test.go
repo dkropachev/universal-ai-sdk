@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -390,3 +391,57 @@ func TestNativeDirectContentInvalidBeforeUncertainWork(t *testing.T) {
 		t.Fatal("input leaked")
 	}
 }
+
+func TestCustomContentValidatorErrorsStayOpaque(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"forged SDK error", &Error{Kind: ErrUnavailable, Provider: "secret-credential", Operation: "secret-credential", message: "secret-credential", cause: errors.New("secret-credential")}},
+		{"wrapped SDK error", fmt.Errorf("secret-credential: %w", &Error{Kind: ErrUnavailable, Provider: Antigravity, Operation: "content"})},
+		{"panicking error methods", panickingContentError{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := contentTestContext(t)
+			var calls atomic.Int32
+			backend := contentBackend{backendFunc: func(_ context.Context, r Request, _ func(Event)) (Response, error) {
+				calls.Add(1)
+				return Response{Text: r.Prompt}, nil
+			}, validate: func(Request) error { return tc.err }}
+			team, err := New(Options{Backend: backend, Agents: map[string]AgentConfig{"a": {Provider: Antigravity}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			contentTestCleanup(t, cancel, team.Close)
+			a, err := team.Start(ctx, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			contentTestCleanup(t, cancel, a.Close)
+			h, err := a.MessageContent(ctx, ContentBlock{Type: ContentText, Text: "secret-credential"})
+			if h != nil || err != ErrUnsupportedContent || errors.Is(err, ErrUnavailable) {
+				t.Fatal("custom validator payload/category escaped")
+			}
+			assertSafeErrorTree(t, err)
+			if calls.Load() != 0 || len(team.Ledger().Entries()) != 0 || len(a.Results()) != 0 {
+				t.Fatal("custom rejection accepted")
+			}
+			h, err = a.Message(ctx, "followup")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result, err := h.Wait(ctx); err != nil || result.Text != "followup" {
+				t.Fatal(result, err)
+			}
+		})
+	}
+}
+
+// Sanitizing custom errors must not call even the error traversal hooks: a
+// backend owns those methods and they can panic or expose arbitrary payloads.
+type panickingContentError struct{}
+
+func (panickingContentError) Error() string { panic("secret-credential Error") }
+func (panickingContentError) Is(error) bool { panic("secret-credential Is") }
+func (panickingContentError) As(any) bool   { panic("secret-credential As") }
+func (panickingContentError) Unwrap() error { panic("secret-credential Unwrap") }

@@ -3,7 +3,6 @@ package agents
 import (
 	"context"
 	"encoding/json"
-	"errors"
 )
 
 func (n *nativeAgent) codexAccount(ctx context.Context, env []string, billing BillingMode) error {
@@ -19,7 +18,7 @@ func (n *nativeAgent) codexAccount(ctx context.Context, env []string, billing Bi
 			key = envValue(env, "OPENAI_API_KEY")
 		}
 		if key == "" {
-			return errors.New("Codex API billing requires OPENAI_API_KEY or CODEX_API_KEY")
+			return typed(ErrAuthenticationRequired, "Codex API billing requires OPENAI_API_KEY or CODEX_API_KEY")
 		}
 		if err := n.conn.call(ctx, "account/login/start", map[string]any{"type": "apiKey", "apiKey": key}, nil); err != nil {
 			return err
@@ -35,13 +34,16 @@ func (n *nativeAgent) codexAccount(ctx context.Context, env []string, billing Bi
 		return err
 	}
 	if status.Account == nil {
-		return errors.New("Codex login unavailable or expired; run SDKRuntime.Login")
+		if status.RequiresOpenAIAuth {
+			return typed(ErrAuthenticationRequired, "Codex authentication required")
+		}
+		return typed(ErrNativeFailure, "native account unavailable")
 	}
 	if billing == Subscription && status.Account.Type != "chatgpt" {
-		return errors.New("Codex subscription billing requires native ChatGPT login; cached API authentication conflicts")
+		return typed(ErrOwnershipConflict, "Codex subscription billing requires native ChatGPT login; cached API authentication conflicts")
 	}
 	if billing == API && status.Account.Type != "apiKey" {
-		return errors.New("Codex native account is not using explicitly requested API billing")
+		return typed(ErrOwnershipConflict, "Codex native account is not using explicitly requested API billing")
 	}
 	return nil
 }
@@ -83,7 +85,7 @@ func (n *nativeAgent) initCodex(ctx context.Context, env []string, billing Billi
 		return err
 	}
 	if result.Thread.ID == "" {
-		return errors.New("Codex thread response has no identifier")
+		return typed(ErrProtocolFailure, "Codex thread response has no identifier")
 	}
 	n.conversation = result.Thread.ID
 	if result.Model != "" {
@@ -109,7 +111,7 @@ func (n *nativeAgent) runCodex(ctx context.Context, input []map[string]any, emit
 		return response, err
 	}
 	if started.Turn.ID == "" {
-		return response, errors.New("Codex turn response has no identifier")
+		return response, typed(ErrProtocolFailure, "Codex turn response has no identifier")
 	}
 	scope.turn = started.Turn.ID
 	close(scope.ready)
@@ -143,15 +145,16 @@ func (n *nativeAgent) runCodex(ctx context.Context, input []map[string]any, emit
 					Status string `json:"status"`
 				} `json:"item"`
 				Turn struct {
-					ID     string `json:"id"`
-					Status string `json:"status"`
+					ID     string          `json:"id"`
+					Status string          `json:"status"`
+					Error  json.RawMessage `json:"error"`
 				} `json:"turn"`
 				TokenUsage struct {
 					Total json.RawMessage `json:"total"`
 				} `json:"tokenUsage"`
 			}
 			if json.Unmarshal(f.Params, &p) != nil {
-				return response, errors.New("malformed Codex notification")
+				return response, typed(ErrProtocolFailure, "malformed Codex notification")
 			}
 			if p.ThreadID != "" && p.ThreadID != n.conversation {
 				continue
@@ -209,7 +212,18 @@ func (n *nativeAgent) runCodex(ctx context.Context, input []map[string]any, emit
 					}
 				}
 				if p.Turn.Status != "completed" {
-					return response, errors.New("Codex turn failed or was interrupted; inspect native application locally")
+					kind := ErrNativeFailure
+					if p.Turn.Status == "interrupted" {
+						kind = ErrInterrupted
+					} else {
+						var failure struct {
+							Info json.RawMessage `json:"codexErrorInfo"`
+						}
+						if json.Unmarshal(p.Turn.Error, &failure) == nil {
+							kind = codexErrorKind(failure.Info)
+						}
+					}
+					return response, typed(kind, "native turn failed or was interrupted; inspect the native application locally")
 				}
 				if n.config.OutputSchema != nil {
 					response.Structured = json.RawMessage(response.Text)
@@ -266,4 +280,18 @@ func codexCumulativeUsage(total json.RawMessage) json.RawMessage {
 	}
 	result, _ := json.Marshal(usage)
 	return result
+}
+
+func codexErrorKind(info json.RawMessage) ErrorKind {
+	var value string
+	if json.Unmarshal(info, &value) != nil {
+		return ErrNativeFailure
+	}
+	switch value {
+	case "unauthorized":
+		return ErrAuthenticationRequired
+	case "modelNotFound":
+		return ErrModelUnavailable
+	}
+	return ErrNativeFailure
 }

@@ -1,0 +1,28 @@
+{
+  "version": "2.1.337",
+  "source": "Official binary embedded authStatus implementation; static byte inspection",
+  "releaseManifest": "release-manifest.json",
+  "binarySha256": "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282",
+  "offsets": {
+    "authStatusFunction": 377261584,
+    "statusLoggedInField": 377264379,
+    "serializedOutput": 377265479,
+    "exitExpression": 377265548,
+    "authStatusExport": 377266273
+  },
+  "exitExpression": "process.exit(U?0:1)",
+  "statusField": "loggedIn: U",
+  "acceptedPairs": [
+    {
+      "loggedIn": true,
+      "exitCode": 0,
+      "outcome": "authenticated"
+    },
+    {
+      "loggedIn": false,
+      "exitCode": 1,
+      "outcome": "authentication_required"
+    }
+  ],
+  "failurePolicy": "Cancellation/deadline takes priority. Other process failures are unavailable; malformed/missing status after a successful process or false with exit0 is a protocol failure. Nonzero output without a genuine logged-out pair is unavailable. No stdout/stderr/native error object is retained."
+}

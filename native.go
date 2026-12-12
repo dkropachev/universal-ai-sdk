@@ -22,20 +22,29 @@ func validateNative(c AgentConfig) error {
 	return validateNativeOptions(c)
 }
 
+// This SDK-owned conflict is recognized by both public construction and native
+// initialization. Keep its category and safe diagnostic identical at each entry.
+func outputSchemaOwnershipError() error {
+	return &Error{Kind: ErrOwnershipConflict, Provider: Codex, Operation: "configure", message: "OutputSchema conflicts with Native.turn.outputSchema"}
+}
+
 // validateNativeOptions checks the remaining options after schema compilation.
-func validateNativeOptions(c AgentConfig) error {
+func validateNativeOptions(c AgentConfig) (err error) {
+	defer func() {
+		err = nativeFailure(c.Provider, "configure", err)
+	}()
 	if c.Provider != Codex && c.Provider != Claude && c.Provider != Antigravity {
-		return errors.New("unsupported native provider")
+		return typed(ErrUnsupportedFeature, "unsupported native provider")
 	}
 	if c.Billing != "" && c.Billing != UnknownBilling && c.Billing != Subscription && c.Billing != API {
-		return errors.New("unsupported billing mode")
+		return typed(ErrUnsupportedFeature, "unsupported billing mode")
 	}
 	if c.OutputSchema != nil {
 		if c.Provider == Antigravity {
 			return ErrUnsupportedOutputSchema
 		}
 		if _, exists := nativeObject(c.Native, "turn")["outputSchema"]; c.Provider == Codex && exists {
-			return errors.New("OutputSchema conflicts with Native.turn.outputSchema")
+			return outputSchemaOwnershipError()
 		}
 	}
 	allowed := map[Provider]map[string]bool{
@@ -45,7 +54,7 @@ func validateNativeOptions(c AgentConfig) error {
 	}
 	for key := range c.Native {
 		if !allowed[c.Provider][key] {
-			return fmt.Errorf("unsupported %s Native option %q; Node/Python client, resume, environment and prompt overrides were removed; use SDKRuntime.Env, AgentConfig fields, and native filesystem configuration (see sdks/)", c.Provider, key)
+			return typed(ErrUnsupportedFeature, "unsupported Native option; use SDKRuntime.Env, AgentConfig fields, and reviewed native options in sdks/")
 		}
 	}
 	if c.Provider == Codex {
@@ -56,15 +65,15 @@ func validateNativeOptions(c AgentConfig) error {
 		if v, exists := nativeObject(c.Native, "thread")["config"]; exists {
 			config, ok := v.(map[string]any)
 			if !ok {
-				return errors.New("Native.thread.config must be an object")
+				return typed(ErrUnsupportedFeature, "Native.thread.config must be an object")
 			}
 			features := map[string]bool{"features.shell_tool": true, "features.unified_exec": true, "features.js_repl": true, "features.code_mode": true, "features.multi_agent": true, "features.multi_agent_v2": true}
 			for key, v := range config {
 				if !features[key] {
-					return fmt.Errorf("unsupported Native.thread.config.%s; only reviewed tool feature switches are supported", key)
+					return typed(ErrUnsupportedFeature, "unsupported Native.thread.config option; only reviewed tool feature switches are supported")
 				}
 				if _, ok := v.(bool); !ok {
-					return fmt.Errorf("Native.thread.config.%s must be boolean", key)
+					return typed(ErrUnsupportedFeature, fmt.Sprintf("Native.thread.config.%s must be boolean", key))
 				}
 			}
 		}
@@ -72,11 +81,11 @@ func validateNativeOptions(c AgentConfig) error {
 			if v, exists := c.Native[section]; exists {
 				obj, ok := v.(map[string]any)
 				if !ok {
-					return fmt.Errorf("Native.%s must be an object", section)
+					return typed(ErrUnsupportedFeature, fmt.Sprintf("Native.%s must be an object", section))
 				}
 				for key := range obj {
 					if !keys[key] {
-						return fmt.Errorf("unsupported or conflicting Native.%s.%s; use AgentConfig fields and consult sdks/codex.md", section, key)
+						return typed(ErrUnsupportedFeature, fmt.Sprintf("unsupported or conflicting Native.%s option; use AgentConfig fields and consult sdks/codex.md", section))
 					}
 				}
 			}
@@ -85,34 +94,34 @@ func validateNativeOptions(c AgentConfig) error {
 	if c.Provider == Claude {
 		if v, ok := c.Native["permissionMode"]; ok {
 			if v != "default" && v != "plan" && v != "acceptEdits" && v != "dontAsk" {
-				return errors.New("unsupported Native.permissionMode; bypass modes conflict with typed approvals")
+				return typed(ErrUnsupportedFeature, "unsupported Native.permissionMode; bypass modes conflict with typed approvals")
 			}
 		}
 		for _, key := range []string{"tools", "settingSources", "plugins"} {
 			if v, ok := c.Native[key]; ok {
 				if _, err := stringList(v); err != nil {
-					return fmt.Errorf("Native.%s must be a string array", key)
+					return typed(ErrUnsupportedFeature, fmt.Sprintf("Native.%s must be a string array", key))
 				}
 			}
 		}
 		if v, ok := c.Native["effort"]; ok {
 			s, ok := v.(string)
 			if !ok || !contains([]string{"low", "medium", "high", "xhigh", "max"}, s) {
-				return errors.New("unsupported Native.effort")
+				return typed(ErrUnsupportedFeature, "Native.effort must be low, medium, high, xhigh or max")
 			}
 		}
 		if v, ok := c.Native["maxTurns"]; ok {
 			b, _ := json.Marshal(v)
 			var n int
 			if json.Unmarshal(b, &n) != nil || n < 1 {
-				return errors.New("Native.maxTurns must be a positive integer")
+				return typed(ErrUnsupportedFeature, "Native.maxTurns must be a positive integer")
 			}
 		}
 	}
 	if c.Provider == Antigravity {
 		if v, ok := c.Native["agent"]; ok {
 			if s, ok := v.(string); !ok || s == "" {
-				return errors.New("Native.agent must be a nonempty string")
+				return typed(ErrUnsupportedFeature, "Native.agent must be a nonempty string")
 			}
 		}
 	}
