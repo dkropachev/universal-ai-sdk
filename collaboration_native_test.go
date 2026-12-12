@@ -38,6 +38,7 @@ func TestCollaborationNativeBusyDetachPreservesConversation(t *testing.T) {
 					return nil, toolCtx.Err()
 				}
 			}}}}
+			config.Tools = append(config.Tools, collaborationTestTool(t))
 			if provider == Antigravity {
 				config.Billing = API
 			}

@@ -161,7 +161,10 @@ func TestNativeFixture(t *testing.T) {
 			if fixtureDiscoveryFailure(p, prompt, session, "", send, f["id"]) {
 				continue
 			}
-			text := fixturePrompt(prompt, endpoint, token, send)
+			text, collaborationFixture := fixtureCollaborationToolCalls(p, prompt, session, fmt.Sprintf("turn-%d", turns), endpoint, token, send)
+			if !collaborationFixture {
+				text = fixturePrompt(prompt, endpoint, token, send)
+			}
 			if value, ok := fixtureQuestions(p, prompt, session, "", send, decoder); ok {
 				text = value
 			}
@@ -282,7 +285,10 @@ func TestNativeFixture(t *testing.T) {
 			if fixtureDiscoveryFailure(p, prompt, session, turn, send, f["id"]) {
 				continue
 			}
-			text := fixturePrompt(prompt, endpoint, token, send)
+			text, collaborationFixture := fixtureCollaborationToolCalls(p, prompt, session, turn, endpoint, token, send)
+			if !collaborationFixture {
+				text = fixturePrompt(prompt, endpoint, token, send)
+			}
 			if value, ok := fixtureQuestions(p, prompt, session, turn, send, decoder); ok {
 				text = value
 			}

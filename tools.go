@@ -91,6 +91,9 @@ func inputValidationError(schema *jsonschema.Schema, err error) error {
 }
 
 func toolFailure(err error) (string, string) {
+	if errors.Is(err, ErrCollaborationOrigin) {
+		return ErrCollaborationOrigin.Error(), "unsupported_origin"
+	}
 	var inputErr *toolInputError
 	if errors.As(err, &inputErr) {
 		return inputErr.Error(), "invalid_arguments"
@@ -278,10 +281,18 @@ func (e *toolEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		ctx, cancel, emit, err := e.current(r.Context())
+		if err == nil {
+			ctx = externalToolContext(ctx)
+		}
 		callID, toolName := newID(), "unknown"
 		for _, tool := range e.tools() {
 			if tool.Name == call.Name {
 				toolName = tool.Name
+				// Provenance remains unsupported between turns too; do not
+				// turn an unknown collaboration origin into a generic failure.
+				if err != nil && tool.CollaborationBinding != nil {
+					err = ErrCollaborationOrigin
+				}
 				break
 			}
 		}

@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"runtime"
@@ -64,7 +65,7 @@ func collabEventually(t *testing.T, predicate func() bool) {
 }
 func collaborationFixture(t *testing.T, backend Backend, events ...func(Event)) (*Orchestrator, *Agent) {
 	t.Helper()
-	options := Options{Backend: backend, Concurrency: 1, Agents: map[string]AgentConfig{"a": {Provider: Codex}}, Prices: testPrices()}
+	options := Options{Backend: backend, Concurrency: 1, Agents: map[string]AgentConfig{"a": {Provider: Codex, Tools: []Tool{collaborationTestTool(t)}}}, Prices: testPrices()}
 	if len(events) > 0 {
 		options.OnEvent = events[0]
 	}
@@ -107,8 +108,24 @@ func newCollaborationTest(t *testing.T, options CollaborationOptions) *Collabora
 	})
 	return h
 }
+func collaborationTestTool(t *testing.T) Tool {
+	t.Helper()
+	bridge, err := NewCollaborationBridge(CollaborationOperation{Name: "report", InputSchema: map[string]any{"type": "object"}, Execute: func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return "ok", nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bridge.Tool()
+}
+func bindTest(t *testing.T, h *Collaboration, alias string, a *Agent) {
+	t.Helper()
+	bridge := &CollaborationBridge{catalog: a.c.collaborationTools.catalog}
+	if err := bridge.Bind(h, alias, a); err != nil {
+		t.Fatal(err)
+	}
+}
 func attachTest(t *testing.T, h *Collaboration, alias string, a *Agent) {
 	t.Helper()
+	bindTest(t, h, alias, a)
 	if err := h.Attach(alias, a); err != nil {
 		t.Fatal(err)
 	}
@@ -316,6 +333,7 @@ func TestCollaborationExclusiveLeaseAndDetach(t *testing.T) {
 	}))
 	first := newCollaborationTest(t, CollaborationOptions{})
 	second := newCollaborationTest(t, CollaborationOptions{})
+	bindTest(t, first, "same", a)
 	start := make(chan struct{})
 	results := make(chan struct {
 		h   *Collaboration
@@ -339,7 +357,7 @@ func TestCollaborationExclusiveLeaseAndDetach(t *testing.T) {
 	if (one.err == nil) == (two.err == nil) {
 		t.Fatal(one.err, two.err)
 	}
-	if one.err != nil && !errors.Is(one.err, ErrAgentLeased) || two.err != nil && !errors.Is(two.err, ErrAgentLeased) {
+	if one.err != nil && !errors.Is(one.err, ErrOwnershipConflict) || two.err != nil && !errors.Is(two.err, ErrOwnershipConflict) {
 		t.Fatal(one.err, two.err)
 	}
 	if _, err := a.Message(context.Background(), "unrelated"); !errors.Is(err, ErrAgentLeased) {
@@ -363,6 +381,7 @@ func TestCollaborationExclusiveLeaseAndDetach(t *testing.T) {
 	if _, err = task.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
+	bindTest(t, second, "replacement", a)
 	if err := second.Attach("replacement", a); err != nil {
 		t.Fatal(err)
 	}
@@ -551,7 +570,7 @@ func TestCollaborationAttachBusyAndCancelOnQueueBoundary(t *testing.T) {
 	o, err := New(Options{Backend: backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
 		calls.Add(1)
 		return Response{Text: r.Prompt, Accounting: testAccounting()}, nil
-	}), Agents: map[string]AgentConfig{"a": {Provider: Codex}}, OnEvent: func(event Event) {
+	}), Agents: map[string]AgentConfig{"a": {Provider: Codex, Tools: []Tool{collaborationTestTool(t)}}}, OnEvent: func(event Event) {
 		if event.Type == "task.queued" && event.WorkID == "boundary" {
 			_ = handle.Snapshot()
 			cancelWork()

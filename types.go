@@ -24,10 +24,13 @@ const (
 
 // Tool input and output must be JSON values. Handlers should honor ctx.
 type Tool struct {
-	Name        string                                                        `json:"name"`
-	Description string                                                        `json:"description"`
-	InputSchema map[string]any                                                `json:"inputSchema"`
-	Execute     func(ctx context.Context, input json.RawMessage) (any, error) `json:"-"`
+	// CollaborationBinding is opaque metadata from collaboration tool builders.
+	// Leave nil for ordinary Go tools. Install generated tools before Start.
+	CollaborationBinding *CollaborationToolBinding                                     `json:"-"`
+	Name                 string                                                        `json:"name"`
+	Description          string                                                        `json:"description"`
+	InputSchema          map[string]any                                                `json:"inputSchema"`
+	Execute              func(ctx context.Context, input json.RawMessage) (any, error) `json:"-"`
 }
 
 type AgentConfig struct {
