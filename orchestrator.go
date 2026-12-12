@@ -59,6 +59,7 @@ type message struct {
 	accepted    time.Time
 	handle      *TaskHandle
 	queued      chan struct{} // Closed after the synchronous acceptance callback returns.
+	event       func(Event)
 }
 
 type controller struct {
@@ -78,6 +79,7 @@ type controller struct {
 	baseline *NativeAccounting
 	ran      bool
 	closeErr error
+	lease    *Collaboration
 }
 
 func New(options Options) (*Orchestrator, error) {
@@ -286,6 +288,21 @@ func (c *controller) submitContent(ctx context.Context, prompt string, blocks []
 }
 
 func (c *controller) submitOptions(ctx context.Context, prompt string, blocks []ContentBlock, options MessageOptions) (*TaskHandle, error) {
+	return c.submitOwned(ctx, prompt, blocks, options, nil, nil)
+}
+
+func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []ContentBlock, options MessageOptions, owner *Collaboration, event func(Event)) (*TaskHandle, error) {
+	c.mu.Lock()
+	var ownershipErr error
+	if c.closed {
+		ownershipErr = ErrClosed
+	} else if c.lease != owner {
+		ownershipErr = ErrAgentLeased
+	}
+	c.mu.Unlock()
+	if ownershipErr != nil {
+		return nil, ownershipErr
+	}
 	if err := options.Correlation.validate(); err != nil {
 		return nil, err
 	}
@@ -310,6 +327,10 @@ func (c *controller) submitOptions(ctx context.Context, prompt string, blocks []
 		c.mu.Unlock()
 		return nil, ErrClosed
 	}
+	if c.lease != owner {
+		c.mu.Unlock()
+		return nil, ErrAgentLeased
+	}
 	id := newID()
 	if err := c.team.work.accept(c.work, id, options.Correlation); err != nil {
 		c.mu.Unlock()
@@ -318,7 +339,7 @@ func (c *controller) submitOptions(ctx context.Context, prompt string, blocks []
 	workCtx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(c.ctx, cancel)
 	h := &TaskHandle{done: make(chan struct{})}
-	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h, queued: make(chan struct{})}
+	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h, queued: make(chan struct{}), event: event}
 	c.handles = append(c.handles, h)
 	c.queue = append(c.queue, m)
 	select {
@@ -463,6 +484,9 @@ func (c *controller) loop() {
 func (c *controller) emit(m *message, e Event) {
 	e.TaskID, e.AgentID, e.Agent, e.Provider = m.id, c.id, c.name, c.config.Provider
 	e.Correlation = m.correlation
+	if m.event != nil {
+		m.event(e)
+	}
 	if c.team.onEvent != nil {
 		c.team.onEvent(e)
 	}
@@ -493,9 +517,9 @@ func (c *controller) execute(m *message) {
 				return
 			}
 			emit(Event{Type: "task.started"})
-			// A callback may cancel after the earlier admission check. Unlimited
-			// callers retain their existing backend cancellation contract.
-			if limited {
+			// A callback or collaboration overflow may cancel after admission.
+			// Ordinary unlimited callers retain their backend cancellation contract.
+			if limited || m.event != nil {
 				if runErr = m.ctx.Err(); runErr != nil {
 					return
 				}
