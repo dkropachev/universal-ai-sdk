@@ -63,24 +63,26 @@ type message struct {
 }
 
 type controller struct {
-	team     *Orchestrator
-	name, id string
-	config   AgentConfig
-	work     *agentWork
-	ctx      context.Context
-	cancel   context.CancelFunc
-	mu       sync.Mutex
-	queue    []*message
-	running  *message
-	handles  []*TaskHandle
-	closed   bool
-	wake     chan struct{}
-	done     chan struct{}
-	baseline *NativeAccounting
-	ran      bool
-	closeErr error
-	lease    *Collaboration
-	retiring sync.WaitGroup
+	team               *Orchestrator
+	name, id           string
+	config             AgentConfig
+	work               *agentWork
+	ctx                context.Context
+	cancel             context.CancelFunc
+	mu                 sync.Mutex
+	queue              []*message
+	running            *message
+	handles            []*TaskHandle
+	closed             bool
+	wake               chan struct{}
+	done               chan struct{}
+	baseline           *NativeAccounting
+	ran                bool
+	closeErr           error
+	lease              *Collaboration
+	membership         *collaborationLease
+	collaborationTools *collaborationToolState
+	retiring           sync.WaitGroup
 }
 
 func New(options Options) (*Orchestrator, error) {
@@ -242,8 +244,9 @@ func (o *Orchestrator) start(ctx context.Context, name string) (*controller, err
 	initCtx, initCancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(life, initCancel)
 	var err error
-	if b, ok := o.backend.(BackendStarter); ok {
-		err = b.Start(initCtx, Request{AgentID: c.id, Agent: copyConfig(config)})
+	err = c.prepareCollaborationTools()
+	if b, ok := o.backend.(BackendStarter); ok && err == nil {
+		err = b.Start(initCtx, Request{AgentID: c.id, Agent: copyConfig(c.config)})
 	}
 	if err == nil {
 		err = initCtx.Err()
@@ -338,6 +341,7 @@ func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []Co
 		return nil, err
 	}
 	workCtx, cancel := context.WithCancel(ctx)
+	workCtx = context.WithValue(workCtx, collaborationExecutionKey{}, collaborationExecution{controller: c, membership: c.membership, taskID: id, correlation: options.Correlation})
 	stop := context.AfterFunc(c.ctx, cancel)
 	h := &TaskHandle{done: make(chan struct{})}
 	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h, queued: make(chan struct{}), event: event}

@@ -103,8 +103,12 @@ type CollaborationSnapshot struct {
 }
 
 type collaborationLease struct {
-	agent *Agent // Retain the owner: task handles do not own Agent.
-	stop  chan struct{}
+	agent    *Agent // Retain the owner: task handles do not own Agent.
+	stop     chan struct{}
+	handle   *Collaboration
+	context  context.Context
+	cancel   context.CancelFunc
+	revision uint64
 }
 type collaborationWork struct {
 	row    CollaborationWork
@@ -118,22 +122,23 @@ type collaborationWork struct {
 // Existing Backend implementations must honor cancellation; user callbacks must
 // return, as with ordinary Agent.Close. Coordination holds no native slots.
 type Collaboration struct {
-	context    context.Context
-	mu         sync.Mutex
-	id         string
-	options    CollaborationOptions
-	accepting  bool
-	finished   bool
-	err        error
-	leases     map[string]*collaborationLease
-	work       []*collaborationWork
-	byID       map[string]*collaborationWork
-	active     int
-	wake       chan struct{}
-	admissions chan WorkAdmission
-	outcomes   chan WorkOutcome
-	events     chan Event
-	done       chan struct{}
+	context            context.Context
+	mu                 sync.Mutex
+	id                 string
+	options            CollaborationOptions
+	accepting          bool
+	finished           bool
+	err                error
+	leases             map[string]*collaborationLease
+	work               []*collaborationWork
+	byID               map[string]*collaborationWork
+	active             int
+	membershipRevision uint64
+	wake               chan struct{}
+	admissions         chan WorkAdmission
+	outcomes           chan WorkOutcome
+	events             chan Event
+	done               chan struct{}
 }
 
 // NewCollaboration creates the shared lifecycle engine. A nil Work input stays
@@ -177,7 +182,9 @@ func (h *Collaboration) Done() <-chan struct{}            { return h.done }
 func (h *Collaboration) Err() error                       { h.mu.Lock(); defer h.mu.Unlock(); return h.err }
 
 // Attach atomically acquires an idle agent under a stable participant alias.
-// Tools must already be configured before Agent startup; attachment adds none.
+// Generated collaboration tools must already be configured before Agent startup
+// and bound to this handle and alias. Missing/mismatched preparation returns
+// ErrCollaborationTools; attachment adds no tools.
 func (h *Collaboration) Attach(participant string, agent *Agent) error {
 	if agent == nil || agent.c == nil {
 		return errors.New("agent is required")
@@ -215,8 +222,16 @@ func (h *Collaboration) Attach(participant string, agent *Agent) error {
 			return ErrAgentBusy
 		}
 	}
-	c.lease = h
-	lease := &collaborationLease{agent: agent, stop: make(chan struct{})}
+	if !h.toolsReadyLocked(c, participant) {
+		return ErrCollaborationTools
+	}
+	h.membershipRevision++
+	life, cancel := context.WithCancel(c.ctx)
+	lease := &collaborationLease{agent: agent, stop: make(chan struct{}), handle: h, context: life, cancel: cancel, revision: h.membershipRevision}
+	c.lease, c.membership = h, lease
+	state := c.collaborationTools
+	state.grantRevision++
+	state.grantContext, state.grantCancel = context.WithCancel(life)
 	h.leases[participant] = lease
 	go func() {
 		select {
@@ -254,9 +269,11 @@ func (h *Collaboration) releaseLocked(participant string) {
 	c := lease.agent.c
 	c.mu.Lock()
 	if c.lease == h {
-		c.lease = nil
+		c.lease, c.membership = nil, nil
+		c.collaborationTools.grantCancel()
 	}
 	c.mu.Unlock()
+	lease.cancel()
 	close(lease.stop)
 	delete(h.leases, participant)
 }
@@ -281,6 +298,9 @@ func (h *Collaboration) signal() {
 	}
 }
 func (h *Collaboration) stopLocked(err error) {
+	for _, lease := range h.leases {
+		lease.cancel()
+	}
 	h.accepting = false
 	if h.err == nil {
 		h.err = err
