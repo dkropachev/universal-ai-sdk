@@ -280,7 +280,9 @@ handle, err := builder.MessageWithOptions(ctx, "Review the patch", agents.Messag
 })
 ```
 
-Supply all three labels together, or leave all empty for ordinary messages.
+Supply all three labels as valid UTF-8 together, or leave all empty for ordinary
+messages. Invalid UTF-8 is rejected before acceptance so JSON persistence cannot
+change the identity.
 `Participant` is a caller-assigned stable alias. Reuse it on a replacement agent
 while the SDK assigns a distinct `AgentID`; prior events and ledger rows retain
 the original instance identity. These labels express attribution and grant no

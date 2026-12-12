@@ -5,12 +5,14 @@ import (
 	"errors"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 )
 
 // Correlation identifies collaboration work independently of an SDK instance.
 // Participant is a stable, caller-assigned alias, not an agent configuration name.
 // Use the same alias with a new Agent to retain attribution across replacement.
-// All three fields must be present together, or all empty for ordinary messages.
+// All three fields must contain valid UTF-8 and be present together, or all empty
+// for ordinary messages.
 // These labels carry attribution only; they do not grant ownership or permissions.
 type Correlation struct {
 	CollaborationID string `json:"collaborationId,omitempty"`
@@ -21,6 +23,9 @@ type Correlation struct {
 func (c Correlation) validate() error {
 	if c == (Correlation{}) {
 		return nil
+	}
+	if !utf8.ValidString(c.CollaborationID) || !utf8.ValidString(c.WorkID) || !utf8.ValidString(c.Participant) {
+		return errors.New("correlation labels must be valid UTF-8")
 	}
 	if strings.TrimSpace(c.CollaborationID) == "" || strings.TrimSpace(c.WorkID) == "" || strings.TrimSpace(c.Participant) == "" {
 		return errors.New("correlation requires collaboration ID, work ID, and participant")

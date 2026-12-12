@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -290,13 +291,16 @@ func TestCorrelationContentQueuedAndFinalizing(t *testing.T) {
 	if snapshot.Running != 1 || snapshot.Queued != 1 || len(snapshot.Tasks) != 2 {
 		t.Fatalf("queued snapshot: %+v", snapshot)
 	}
+	expected := map[Correlation]string{first: "running", second: "queued"}
 	for _, task := range snapshot.Tasks {
-		if task.Correlation == first && task.State != "running" {
-			t.Fatalf("first state: %+v", task)
+		state, ok := expected[task.Correlation]
+		if !ok || task.State != state {
+			t.Fatalf("unexpected task identity/state: %+v", task)
 		}
-		if task.Correlation == second && task.State != "queued" {
-			t.Fatalf("second state: %+v", task)
-		}
+		delete(expected, task.Correlation)
+	}
+	if len(expected) != 0 {
+		t.Fatalf("missing tasks: %+v", expected)
 	}
 	close(release)
 	if _, err := h.Wait(ctx); err != nil {
@@ -321,5 +325,155 @@ func TestCorrelationContentQueuedAndFinalizing(t *testing.T) {
 		if finalizing != 1 || row.Finalizing != 1 {
 			t.Fatalf("terminal state: %+v", row)
 		}
+	}
+}
+
+func TestCorrelationRejectsMalformedUTF8BeforeAcceptance(t *testing.T) {
+	ctx, cancel := contentTestContext(t)
+	var runs, events atomic.Int32
+	team, err := New(Options{Agents: map[string]AgentConfig{"a": {Provider: Codex}},
+		Backend: correlationContentBackend{backendFunc(func(context.Context, Request, func(Event)) (Response, error) {
+			runs.Add(1)
+			return Response{}, nil
+		})}, OnEvent: func(Event) { events.Add(1) },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contentTestCleanup(t, cancel, team.Close)
+	a, err := team.Start(ctx, "a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, malformed := range []string{string([]byte{0xff}), string([]byte{0xfe}), string([]byte{0xed, 0xa0, 0x80})} {
+		for field := range 3 {
+			correlation := Correlation{"room", "work", "participant"}
+			switch field {
+			case 0:
+				correlation.CollaborationID = malformed
+			case 1:
+				correlation.WorkID = malformed
+			case 2:
+				correlation.Participant = malformed
+			}
+			for _, content := range []bool{false, true} {
+				var h *TaskHandle
+				if content {
+					h, err = a.MessageContentWithOptions(ctx, MessageOptions{correlation}, ContentBlock{Type: ContentText, Text: "work"})
+				} else {
+					h, err = a.MessageWithOptions(ctx, "work", MessageOptions{correlation})
+				}
+				if err == nil || h != nil {
+					t.Fatalf("accepted malformed field %d (content %v): %q", field, content, correlation)
+				}
+			}
+		}
+	}
+	if runs.Load() != 0 || events.Load() != 0 || len(a.Results()) != 0 || len(team.Ledger().Entries()) != 0 {
+		t.Fatalf("rejected labels caused work/accounting: runs=%d events=%d results=%v ledger=%v", runs.Load(), events.Load(), a.Results(), team.Ledger().Entries())
+	}
+	if status := a.Status(); status.QueueStatus != (QueueStatus{}) || len(status.Tasks) != 0 {
+		t.Fatalf("rejection changed snapshot: %+v", status)
+	}
+}
+
+func TestCorrelationUnicodeRoundTrip(t *testing.T) {
+	for _, content := range []bool{false, true} {
+		name := "text"
+		if content {
+			name = "content"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := contentTestContext(t)
+			path := filepath.Join(t.TempDir(), "unicode.jsonl")
+			ledger, err := OpenLedger(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { ledger.Close() })
+			ready := make(chan Request, 1)
+			release := make(chan struct{})
+			var mu sync.Mutex
+			var events []Event
+			correlation := Correlation{"共同作業/é", "修正/🚀", "作成者/e\u0301"}
+			team, err := New(Options{Ledger: ledger, Agents: map[string]AgentConfig{"a": {Provider: Codex}},
+				Backend: correlationContentBackend{backendFunc(func(ctx context.Context, r Request, emit func(Event)) (Response, error) {
+					ready <- r
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return Response{}, ctx.Err()
+					}
+					emit(Event{Type: "unicode.observed"})
+					return Response{Accounting: testAccounting()}, nil
+				})}, OnEvent: func(e Event) { mu.Lock(); events = append(events, e); mu.Unlock() },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			contentTestCleanup(t, cancel, team.Close)
+			a, err := team.Start(ctx, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var h *TaskHandle
+			if content {
+				h, err = a.MessageContentWithOptions(ctx, MessageOptions{correlation}, ContentBlock{Type: ContentText, Text: "work"})
+			} else {
+				h, err = a.MessageWithOptions(ctx, "work", MessageOptions{correlation})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var request Request
+			select {
+			case request = <-ready:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if request.Correlation != correlation {
+				t.Fatalf("request labels changed: %+v", request)
+			}
+			status := a.Status()
+			if len(status.Tasks) != 1 || status.Tasks[0].Correlation != correlation || status.Tasks[0].TaskID != request.TaskID {
+				t.Fatalf("snapshot labels changed: %+v", status)
+			}
+			close(release)
+			result, err := h.Wait(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Correlation != correlation || result.Cost.Correlation != correlation || result.AgentID != status.AgentID {
+				t.Fatalf("outcome labels changed: %+v", result)
+			}
+			mu.Lock()
+			for _, event := range events {
+				if event.Correlation != correlation || event.AgentID != status.AgentID || event.TaskID != result.TaskID {
+					t.Errorf("event labels changed: %+v", event)
+				}
+			}
+			if len(events) != 4 {
+				t.Errorf("events: %+v", events)
+			}
+			mu.Unlock()
+			rows := ledger.Entries()
+			if len(rows) != 1 || rows[0].Correlation != correlation {
+				t.Fatalf("ledger labels changed: %+v", rows)
+			}
+			if err := ledger.Close(); err != nil {
+				t.Fatal(err)
+			}
+			restored, err := OpenLedger(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer restored.Close()
+			if got := restored.Entries(); !reflect.DeepEqual(rows, got) {
+				t.Fatalf("reloaded labels changed: %+v", got)
+			}
+			if got := restored.SummaryFor(SpendingFilter{Correlation: correlation, AgentID: status.AgentID}); got.Tasks != 1 {
+				t.Fatalf("original labels miss persisted row: %+v", got)
+			}
+		})
 	}
 }
