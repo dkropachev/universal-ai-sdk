@@ -133,6 +133,7 @@ func TestSpendingJointScopeRollbackAndStableName(t *testing.T) {
 		t.Fatal(err)
 	}
 	replacement := workloadAgent(t, team, ctx, "b")
+	defer runtime.KeepAlive(replacement)
 	if _, err := workloadMessage(t, replacement, ctx, "replacement").Wait(ctx); !errors.Is(err, ErrBudgetExhausted) || calls.Load() != 1 {
 		t.Fatal("replacement reset run allowance", err)
 	}
@@ -147,7 +148,9 @@ func TestSpendingJointScopeRollbackAndStableName(t *testing.T) {
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := workloadMessage(t, workloadAgent(t, named, nctx, "a"), nctx, "new id").Wait(nctx); !errors.Is(err, ErrBudgetExhausted) {
+	namedReplacement := workloadAgent(t, named, nctx, "a")
+	defer runtime.KeepAlive(namedReplacement)
+	if _, err := workloadMessage(t, namedReplacement, nctx, "new id").Wait(nctx); !errors.Is(err, ErrBudgetExhausted) {
 		t.Fatal("new native identity reset name allowance", err)
 	}
 	if _, err := named.Run(nctx, "b", "independent name"); err != nil {
@@ -172,6 +175,8 @@ func TestSpendingSettlesBeforeReleasedPermitsAndSlowRecord(t *testing.T) {
 			}
 		})})
 	a, b := workloadAgent(t, team, ctx, "a"), workloadAgent(t, team, ctx, "a")
+	defer runtime.KeepAlive(a)
+	defer runtime.KeepAlive(b)
 	h := workloadMessage(t, a, ctx, "first")
 	workloadReceive(t, ctx, entered)
 	// Block Record, including in-memory append, without holding admission state.
@@ -478,6 +483,8 @@ func TestSpendingAdmissionCancelCloseAndGrantRace(t *testing.T) {
 			return budgetReported(0), ctx.Err()
 		})})
 	a, b := workloadAgent(t, team, ctx, "a"), workloadAgent(t, team, ctx, "a")
+	defer runtime.KeepAlive(a)
+	defer runtime.KeepAlive(b)
 	for i := 0; i < 24; i++ {
 		release := make(chan struct{})
 		holds <- release
@@ -517,7 +524,21 @@ func TestSpendingAdmissionCancelCloseAndGrantRace(t *testing.T) {
 	holds <- release
 	holder := workloadMessage(t, a, ctx, "holder")
 	workloadReceive(t, ctx, entered)
-	queued := []*TaskHandle{workloadMessage(t, b, ctx, "waiting"), workloadMessage(t, b, ctx, "queued")}
+	waiting := workloadMessage(t, b, ctx, "waiting")
+	local := workloadMessage(t, b, ctx, "queued")
+	workloadEventually(t, ctx, func() bool {
+		// Controller locks may precede workload.mu. Prove both distinct pending
+		// phases exist while the holder still blocks this provider's only slot.
+		b.c.mu.Lock()
+		defer b.c.mu.Unlock()
+		team.work.mu.Lock()
+		defer team.work.mu.Unlock()
+		return len(team.work.waiters) == 1 && team.work.waiters[0].agent == b.c.work &&
+			team.work.byProvider[Codex] == 1 && team.work.running == 1 &&
+			b.c.running != nil && b.c.running.handle == waiting &&
+			len(b.c.queue) == 1 && b.c.queue[0].handle == local
+	})
+	queued := []*TaskHandle{waiting, local}
 	done := make(chan error, 1)
 	go func() { done <- team.Close() }()
 	if err := workloadReceive(t, ctx, done); err != nil {
@@ -677,6 +698,8 @@ func TestSpendingEligibilityInCallbackAndSlowTerminalPublication(t *testing.T) {
 			}
 		}})
 	a, b := workloadAgent(t, team, ctx, "a"), workloadAgent(t, team, ctx, "a")
+	defer runtime.KeepAlive(a)
+	defer runtime.KeepAlive(b)
 	h := workloadMessage(t, a, ctx, "first")
 	s := workloadReceive(t, ctx, callback)
 	if s.Eligible || s.Run.KnownSpentUSD != 1 || s.Run.ReservedUSD != 0 || a.Status().Finalizing != 1 {
@@ -726,10 +749,13 @@ func TestSpendingLargeActualSumsCannotOverflowAdmission(t *testing.T) {
 			}
 		})})
 	a, b := workloadAgent(t, team, ctx, "a"), workloadAgent(t, team, ctx, "a")
+	defer runtime.KeepAlive(a)
+	defer runtime.KeepAlive(b)
 	first := workloadMessage(t, a, ctx, "first")
 	second := workloadMessage(t, b, ctx, "second")
 	workloadReceive(t, ctx, entered)
 	workloadReceive(t, ctx, entered)
+	runtime.GC() // Both Agent owners must survive while only handles are waited.
 	close(release)
 	for _, h := range []*TaskHandle{first, second} {
 		if _, err := h.Wait(ctx); err != nil {
