@@ -323,23 +323,32 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	return response, nativeFailure(n.config.Provider, "run", err)
 }
 func (r *SDKRuntime) CloseAgent(ctx context.Context, id string) error {
+	_, err := r.CloseAgentWithNativeChildren(ctx, id)
+	return err
+}
+
+// CloseAgentWithNativeChildren closes the owned instance and hands its final
+// recovery view directly to the caller, without retaining a closed-agent registry
+// or waiting for observer/user callbacks. A timeout returns a lost partial view.
+func (r *SDKRuntime) CloseAgentWithNativeChildren(ctx context.Context, id string) (NativeChildSnapshot, error) {
 	r.mu.Lock()
 	n := r.agents[id]
 	delete(r.agents, id)
 	r.mu.Unlock()
 	if n == nil {
-		return nil
+		return NativeChildSnapshot{}, nil
 	}
 	n.tools.close()
 	n.conn.close()
-	if n.router != nil {
-		select {
-		case <-n.router.done:
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+	if n.router == nil {
+		return NativeChildSnapshot{}, nil
 	}
-	return nil
+	select {
+	case <-n.router.done:
+		return n.router.snapshot(), nil
+	case <-ctx.Done():
+		return lostChildSnapshot(n.router.snapshot(), ctx.Err()), ctx.Err()
+	}
 }
 
 func nativeAuthStatus(ctx context.Context, path string, p Provider, env []string, billing BillingMode) error {

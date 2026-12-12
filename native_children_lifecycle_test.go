@@ -328,6 +328,12 @@ func TestNativeChildRuntimeObserverOverflowRetainsTerminal(t *testing.T) {
 		t.Fatalf("runtime overflow snapshot: %+v %v", s, err)
 	}
 	collabDone(t, n.router.done)
+	if n.conn.ctx.Err() == nil {
+		t.Fatal("native intake overflow left connection usable")
+	}
+	if _, err := b.Run(ctx, Request{AgentID: id, TaskID: "after-overflow", Prompt: "must not run"}, nil); !errors.Is(err, ErrBackpressure) {
+		t.Fatal("native overflow allowed replay or lost error category", err)
+	}
 }
 
 func TestNativeChildCallbackCanReadSnapshot(t *testing.T) {

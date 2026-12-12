@@ -453,12 +453,20 @@ func (c *controller) release() {
 	// publishing cancellation/accounting. No retirement can start after the loop
 	// observes an empty queue under c.mu.
 	c.retiring.Wait()
-	c.endChildObservation()
-	if b, ok := c.team.backend.(BackendCloser); ok {
+	c.endChildObservation() // Fallback for backends without a final handoff.
+	var finalChildren NativeChildSnapshot
+	if b, ok := c.team.backend.(BackendNativeChildrenCloser); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		finalChildren, c.closeErr = b.CloseAgentWithNativeChildren(ctx, c.id)
+		cancel()
+	} else if b, ok := c.team.backend.(BackendCloser); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		c.closeErr = b.CloseAgent(ctx, c.id)
 		cancel()
+		// A legacy observer may still expose its final state after closure.
+		c.endChildObservation()
 	}
+	c.retainClosedChildSnapshot(finalChildren, c.closeErr)
 	c.cancel()
 	c.team.work.unregister(c.work)
 	c.team.mu.Lock()

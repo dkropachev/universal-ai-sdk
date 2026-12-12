@@ -119,6 +119,16 @@ type BackendNativeChildren interface {
 	ObserveNativeChildren(ctx context.Context, agentID string, emit func(NativeChildEvent)) error
 }
 
+// BackendNativeChildrenCloser optionally closes an instance and returns an owned
+// recovery snapshot after its observation intake has quiesced. It replaces the
+// BackendCloser call for that instance. Implementations must honor ctx and must
+// not wait for user callbacks. On failure, return the closure error and an
+// explicitly lost/uncertain partial snapshot; do not claim quiescence.
+// Legacy backends remain valid and retain their last available recovery view.
+type BackendNativeChildrenCloser interface {
+	CloseAgentWithNativeChildren(context.Context, string) (NativeChildSnapshot, error)
+}
+
 // NativeToolOrigin distinguishes verified native provenance from ordinary
 // instance-scoped execution. Unknown must never be used as an authority grant.
 type NativeToolOrigin string
@@ -221,22 +231,38 @@ type controllerChildren struct {
 	snapshot NativeChildSnapshot
 	delivery *streamDelivery
 	origins  map[string]childOriginLease
+	closed   bool
 }
 
 func (c *controller) nativeChildSnapshot() (NativeChildSnapshot, error) {
 	c.children.mu.Lock()
+	closed := c.children.closed
+	c.children.mu.Unlock()
+	var fresh NativeChildSnapshot
+	var readErr error
+	b, supported := c.team.backend.(BackendNativeChildren)
+	if supported && !closed {
+		// Backend methods run outside SDK locks. Closure may finish while this
+		// read is in flight; the frozen handoff below takes precedence.
+		fresh, readErr = b.NativeChildren(c.id)
+	}
+	c.children.mu.Lock()
 	defer c.children.mu.Unlock()
 	s := c.children.snapshot
-	if b, ok := c.team.backend.(BackendNativeChildren); ok {
-		fresh, err := b.NativeChildren(c.id)
-		if err == nil { // A local delivery failure must not be erased by a backend read.
+	if supported && !closed && !c.children.closed {
+		if readErr == nil {
 			if s.Err != nil {
 				fresh = lostChildSnapshot(fresh, s.Err)
+				// Keep the original delivery failure even if the backend later
+				// reports transport loss. ErrClosed is only a fallback marker.
+				if !errors.Is(s.Err, ErrClosed) {
+					fresh.Err = s.Err
+				}
 			}
 			s = fresh
 			c.children.snapshot = copyChildSnapshot(s)
 		} else if s.Support == "" {
-			return NativeChildSnapshot{}, err
+			return NativeChildSnapshot{}, readErr
 		}
 	}
 	if s.Support == "" {
@@ -245,6 +271,7 @@ func (c *controller) nativeChildSnapshot() (NativeChildSnapshot, error) {
 	}
 	return copyChildSnapshot(s), nil
 }
+
 func (c *controller) beginChildObservation() error {
 	b, ok := c.team.backend.(BackendNativeChildren)
 	if !ok {
@@ -327,6 +354,26 @@ func (c *controller) endChildObservation() {
 	c.children.mu.Lock()
 	c.children.snapshot = lostChildSnapshot(s, ErrClosed)
 	c.children.mu.Unlock()
+}
+
+// Freeze the final owned view after backend closure. No backend call or user
+// callback runs under this lock, and later reads cannot overwrite the handoff
+// with an unavailable or stale backend snapshot.
+func (c *controller) retainClosedChildSnapshot(s NativeChildSnapshot, closeErr error) {
+	c.children.mu.Lock()
+	defer c.children.mu.Unlock()
+	if s.Support == "" {
+		s = copyChildSnapshot(c.children.snapshot)
+	}
+	prior := c.children.snapshot.Err
+	if prior != nil && !errors.Is(prior, ErrClosed) {
+		s.Err = errors.Join(prior, s.Err)
+	}
+	if closeErr != nil {
+		s.Err = errors.Join(s.Err, closeErr)
+	}
+	c.children.snapshot = lostChildSnapshot(copyChildSnapshot(s), ErrClosed)
+	c.children.closed = true
 }
 
 func (r *SDKRuntime) NativeChildren(id string) (NativeChildSnapshot, error) {

@@ -223,7 +223,7 @@ func (r *nativeRouter) route(f wireFrame) {
 	}
 }
 
-var ErrNativeChildOverflow = typed(ErrBackpressure, "native observation capacity exceeded; conversation cannot continue")
+var ErrNativeChildOverflow = typed(ErrBackpressure, "native child observation capacity exceeded")
 
 func (r *nativeRouter) fail(err error) {
 	r.mu.Lock()
