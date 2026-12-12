@@ -1,0 +1,53 @@
+{
+  "version": "2.1.337",
+  "binarySha256": "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282",
+  "sdk": {
+    "package": "@anthropic-ai/claude-agent-sdk",
+    "version": "0.3.337",
+    "source": "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.337.tgz",
+    "declarations": [
+      "SDKTaskStartedMessage",
+      "SDKTaskProgressMessage",
+      "SDKTaskUpdatedMessage",
+      "SDKTaskNotificationMessage",
+      "SDKBackgroundTasksChangedMessage"
+    ],
+    "declarationSha256": "2efad5954766518f193898de2071fe54a632619954544f8b443fd4b5e08ea389"
+  },
+  "producerOffsets": {
+    "task_started": 357284210,
+    "task_progress": 369008501,
+    "task_notification": 350287434,
+    "background_tasks_changed": [
+      370417602,
+      370425140
+    ],
+    "ordinaryMcpMetadata": 358423409
+  },
+  "identity": [
+    "session_id selects owned conversation",
+    "task_id private child identity",
+    "optional run_id is lexically ordered per task",
+    "tool_use_id privately joins observed Agent tool_use",
+    "parent_task_id gives ancestry only when observed"
+  ],
+  "childFilter": "task_type=local_agent, excluding subagent_type=main-session; subagent_type on progress can identify local agents",
+  "membership": "background_tasks_changed.tasks replaces observed live membership; absent initial snapshot; disappearance is not terminal",
+  "states": {
+    "task_started": "running",
+    "task_progress": "running and observation counters",
+    "task_updated": "patch.status only; absent fields preserve evidence",
+    "task_notification": "completed, failed, stopped"
+  },
+  "usage": "run cumulative observation only; main result.modelUsage/total_cost_usd owns cumulative accounting including child/sidechain usage; result.usage is main loop only",
+  "tools": "ordinary external HTTP MCP has no verified child/work discriminator; unknown origin",
+  "excluded": [
+    "description",
+    "summary",
+    "output_file",
+    "prompt",
+    "native IDs",
+    "raw errors"
+  ],
+  "exhaustive": false
+}

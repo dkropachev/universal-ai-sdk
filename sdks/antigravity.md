@@ -21,3 +21,5 @@ ACP usage updates distinguish context occupancy (`used`/`size`) from billable to
 Linux subscription authentication needs a running D-Bus session and an accessible, unlocked Secret Service keyring such as GNOME Keyring or KWallet. Setup probes the service without reading secrets. A directory does not isolate OS-user keyring storage. See [native Linux troubleshooting](https://antigravity.google/docs/cli/troubleshooting/).
 
 Subscription access targets users running their own binaries and accounts. Hosted/commercial use and account credential intermediation require separate review of [Antigravity's current conditions](https://antigravity.google/docs/faq/).
+
+See [native child observation](native-children.md) for cross-turn lifecycle support, unknown attribution, accounting ownership, and native concurrency/spending limits.

@@ -83,6 +83,7 @@ type controller struct {
 	membership         *collaborationLease
 	collaborationTools *collaborationToolState
 	retiring           sync.WaitGroup
+	children           controllerChildren
 }
 
 func New(options Options) (*Orchestrator, error) {
@@ -247,6 +248,9 @@ func (o *Orchestrator) start(ctx context.Context, name string) (*controller, err
 	err = c.prepareCollaborationTools()
 	if b, ok := o.backend.(BackendStarter); ok && err == nil {
 		err = b.Start(initCtx, Request{AgentID: c.id, Agent: copyConfig(c.config)})
+	}
+	if err == nil {
+		err = c.beginChildObservation()
 	}
 	if err == nil {
 		err = initCtx.Err()
@@ -449,11 +453,20 @@ func (c *controller) release() {
 	// publishing cancellation/accounting. No retirement can start after the loop
 	// observes an empty queue under c.mu.
 	c.retiring.Wait()
-	if b, ok := c.team.backend.(BackendCloser); ok {
+	c.endChildObservation() // Fallback for backends without a final handoff.
+	var finalChildren NativeChildSnapshot
+	if b, ok := c.team.backend.(BackendNativeChildrenCloser); ok {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		finalChildren, c.closeErr = b.CloseAgentWithNativeChildren(ctx, c.id)
+		cancel()
+	} else if b, ok := c.team.backend.(BackendCloser); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		c.closeErr = b.CloseAgent(ctx, c.id)
 		cancel()
+		// A legacy observer may still expose its final state after closure.
+		c.endChildObservation()
 	}
+	c.retainClosedChildSnapshot(finalChildren, c.closeErr)
 	c.cancel()
 	c.team.work.unregister(c.work)
 	c.team.mu.Lock()
@@ -560,6 +573,10 @@ func (c *controller) execute(m *message) {
 				if runErr = m.ctx.Err(); runErr != nil {
 					return
 				}
+			}
+			if runErr = c.rememberChildOrigin(m); runErr != nil {
+				c.failChildObservation(runErr)
+				return
 			}
 			invoked = true
 			response, runErr = c.team.backend.Run(m.ctx, Request{Correlation: m.correlation, TaskID: m.id, AgentID: c.id, Agent: copyConfig(c.config), Prompt: m.prompt, Content: copyContent(m.content)}, emit)

@@ -15,7 +15,7 @@ func (n *nativeAgent) initClaude(ctx context.Context) error {
 	}
 	return n.conn.call(ctx, "initialize", params, nil)
 }
-func (n *nativeAgent) runClaude(ctx context.Context, input any, emit func(Event)) (response Response, err error) {
+func (n *nativeAgent) runClaude(ctx context.Context, input any, emit func(Event), turnScope *nativeTurnScope) (response Response, err error) {
 	output := newClaudeOutput(emit)
 	lastAssistantError := false
 	lastErrorKind := ErrNativeFailure
@@ -31,7 +31,7 @@ func (n *nativeAgent) runClaude(ctx context.Context, input any, emit func(Event)
 		select {
 		case <-ctx.Done():
 			return response, ctx.Err()
-		case f, ok := <-n.conn.events:
+		case f, ok := <-turnScope.events:
 			if !ok {
 				return response, n.conn.failure()
 			}

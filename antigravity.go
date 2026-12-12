@@ -117,7 +117,7 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 	}
 	return nil
 }
-func (n *nativeAgent) runAntigravity(ctx context.Context, input []map[string]any, emit func(Event)) (response Response, err error) {
+func (n *nativeAgent) runAntigravity(ctx context.Context, input []map[string]any, emit func(Event), turnScope *nativeTurnScope) (response Response, err error) {
 	var answer strings.Builder
 	defer func() { response.Text = answer.String() }()
 	output := newNativeOutput(emit)
@@ -137,6 +137,9 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, input []map[string]any
 	go func() {
 		var value result
 		err := n.conn.call(ctx, "session/prompt", map[string]any{"sessionId": n.conversation, "prompt": input}, &value)
+		if err == nil {
+			err = n.router.synchronize(ctx)
+		}
 		done <- completed{value, err}
 	}()
 	consume := func(f wireFrame) error {
@@ -211,7 +214,7 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, input []map[string]any
 		select {
 		case <-ctx.Done():
 			return response, ctx.Err()
-		case f, ok := <-n.conn.events:
+		case f, ok := <-turnScope.events:
 			if !ok {
 				return response, n.conn.failure()
 			}
@@ -222,7 +225,7 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, input []map[string]any
 			// The single reader enqueued all prior updates before delivering the reply.
 			for {
 				select {
-				case f, ok := <-n.conn.events:
+				case f, ok := <-turnScope.events:
 					if !ok {
 						return response, n.conn.failure()
 					}

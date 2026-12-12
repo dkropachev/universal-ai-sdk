@@ -93,7 +93,7 @@ func (n *nativeAgent) initCodex(ctx context.Context, env []string, billing Billi
 	}
 	return nil
 }
-func (n *nativeAgent) runCodex(ctx context.Context, input []map[string]any, emit func(Event)) (response Response, err error) {
+func (n *nativeAgent) runCodex(ctx context.Context, input []map[string]any, emit func(Event), turnScope *nativeTurnScope) (response Response, err error) {
 	scope := n.beginQuestionTurn(ctx)
 	defer n.endQuestionTurn(scope)
 	params := nativeObject(n.config.Native, "turn")
@@ -113,6 +113,9 @@ func (n *nativeAgent) runCodex(ctx context.Context, input []map[string]any, emit
 	if started.Turn.ID == "" {
 		return response, typed(ErrProtocolFailure, "Codex turn response has no identifier")
 	}
+	if err := n.router.bindTurn(turnScope, started.Turn.ID); err != nil {
+		return response, err
+	}
 	scope.turn = started.Turn.ID
 	close(scope.ready)
 	var last, final string
@@ -128,7 +131,7 @@ func (n *nativeAgent) runCodex(ctx context.Context, input []map[string]any, emit
 		case <-ctx.Done():
 			// Closing the connection terminates uncertain work. Never replay it.
 			return response, ctx.Err()
-		case f, ok := <-n.conn.events:
+		case f, ok := <-turnScope.events:
 			if !ok {
 				return response, n.conn.failure()
 			}

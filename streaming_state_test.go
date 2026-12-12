@@ -207,6 +207,12 @@ func TestClaudeDefaultCompletedBlocksOnCancel(t *testing.T) {
 		// Observe the internal parser directly: SDKRuntime suppresses this sink when
 		// StreamOutput is false. This handshake proves both unindexed blocks were
 		// consumed before cancellation without enabling public streaming.
+		scope, err := native.router.begin(Request{AgentID: id})
+		if err != nil {
+			done <- outcome{err: err}
+			return
+		}
+		defer native.router.end(scope)
 		r, err := native.runClaude(work, "stream-completed-blocks-singleton-hang", func(e Event) {
 			if e.Type == EventOutputMessage {
 				var out OutputEvent
@@ -214,7 +220,7 @@ func TestClaudeDefaultCompletedBlocksOnCancel(t *testing.T) {
 					once.Do(func() { close(parsed) })
 				}
 			}
-		})
+		}, scope)
 		done <- outcome{r, err}
 	}()
 	select {

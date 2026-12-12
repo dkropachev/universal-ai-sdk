@@ -1,0 +1,6 @@
+{
+  "version": "1.5.28",
+  "support": "unsupported",
+  "evidence": "Reviewed initialize/session-update/prompt contracts contain no verified child identity, ancestry or terminal lifecycle. Generic ACP tool progress cannot establish child evidence.",
+  "exhaustive": false
+}

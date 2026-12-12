@@ -38,3 +38,5 @@ Private `CLAUDE_CONFIG_DIR` preserves native state; `DISABLE_AUTOUPDATER=1` disa
 For unattended execution, explicitly provision `CLAUDE_CODE_OAUTH_TOKEN`. Native `claude setup-token` generates a one-year token without persisting it; the workflow never captures or stores that output. The pinned application has no device-auth command, so headless Login reuses valid credentials/token configuration or returns this native setup guidance. Cached interactive logins still have renewal limits. See [official authentication documentation](https://code.claude.com/docs/en/authentication).
 
 Users must run their own workflows with their own accounts. Hosted/commercial integration and credential intermediation have separate authentication restrictions; this library does not authorize sharing subscription tokens. Review [authentication and credential-use conditions](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) for your deployment.
+
+See [native child observation](native-children.md) for cross-turn lifecycle support, unknown attribution, accounting ownership, and native concurrency/spending limits.

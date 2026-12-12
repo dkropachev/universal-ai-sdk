@@ -155,6 +155,12 @@ func TestNativeFixture(t *testing.T) {
 			prompt := fixtureContentText(p, message.Content)
 			turns++
 			send(map[string]any{"type": "system", "subtype": "init", "session_id": session})
+			if fixtureClaudeTerminalCases(prompt, session, send) {
+				continue
+			}
+			if fixtureNativeChildren(p, prompt, session, "", endpoint, token, send) {
+				continue
+			}
 			if fixtureStream(p, prompt, session, "", send, reply) {
 				continue
 			}
@@ -203,6 +209,9 @@ func TestNativeFixture(t *testing.T) {
 			} else {
 				reply(map[string]any{})
 			}
+			if p == Codex {
+				fixtureCodexStringStatuses("", send)
+			}
 		case "initialized":
 		case "account/read":
 			if string(params["refreshToken"]) != "true" {
@@ -239,6 +248,7 @@ func TestNativeFixture(t *testing.T) {
 			headers := object(mcp["http_headers"])
 			_ = json.Unmarshal(headers["Authorization"], &token)
 			token = strings.TrimPrefix(token, "Bearer ")
+			fixtureCodexStringStatuses(session, send)
 			reply(map[string]any{"thread": map[string]any{"id": session}, "model": "test"})
 		case "session/new":
 			if !initSeen {
@@ -278,6 +288,12 @@ func TestNativeFixture(t *testing.T) {
 				reply(map[string]any{"turn": map[string]any{"id": turn}})
 			} else {
 				prompt = fixtureContentText(p, params["prompt"])
+			}
+			if p == Codex {
+				fixtureCodexStringStatuses(session, send)
+			}
+			if fixtureNativeChildren(p, prompt, session, turn, endpoint, token, send) {
+				continue
 			}
 			if fixtureStream(p, prompt, session, turn, send, reply) {
 				continue
@@ -600,7 +616,8 @@ func TestNativeFailuresNoReplayAndRedaction(t *testing.T) {
 		t.Run(prompt, func(t *testing.T) {
 			r := fixtureRuntime(t, Codex)
 			var events []Event
-			team, err := New(Options{Backend: r, Agents: map[string]AgentConfig{"a": {Provider: Codex}}, OnEvent: func(e Event) { events = append(events, e) }})
+			var eventsMu sync.Mutex
+			team, err := New(Options{Backend: r, Agents: map[string]AgentConfig{"a": {Provider: Codex}}, OnEvent: func(e Event) { eventsMu.Lock(); events = append(events, e); eventsMu.Unlock() }})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -625,7 +642,9 @@ func TestNativeFailuresNoReplayAndRedaction(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), "lost") {
 				t.Fatal("silently replayed conversation", err)
 			}
+			eventsMu.Lock()
 			data, _ := json.Marshal(events)
+			eventsMu.Unlock()
 			if strings.Contains(string(data), "secret-credential") {
 				t.Fatal("leaked event")
 			}

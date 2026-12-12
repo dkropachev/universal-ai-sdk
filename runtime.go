@@ -37,6 +37,7 @@ type nativeAgent struct {
 	gate                          sync.Mutex
 	questions                     questionState
 	capabilities                  capabilityCache
+	router                        *nativeRouter
 }
 
 func mergeEnv(layers ...[]string) []string {
@@ -203,6 +204,10 @@ func (r *SDKRuntime) Start(ctx context.Context, request Request) (err error) {
 		endpoint.close()
 		return err
 	}
+	n.router = newNativeRouter(n, request.AgentID)
+	endpoint.mu.Lock()
+	endpoint.native = n.router
+	endpoint.mu.Unlock()
 	stop := context.AfterFunc(startup, n.conn.close)
 	switch request.Agent.Provider {
 	case Codex:
@@ -221,6 +226,7 @@ func (r *SDKRuntime) Start(ctx context.Context, request Request) (err error) {
 		endpoint.close()
 		return err
 	}
+	n.router.setRoot(n.conversation)
 	n.capabilityState("initialized")
 	r.agents[request.AgentID] = n
 	return nil
@@ -275,6 +281,11 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	}
 	callbackCtx, cancelCallbacks := context.WithCancel(runCtx)
 	defer cancelCallbacks()
+	turnScope, err := n.router.begin(request)
+	if err != nil {
+		return Response{}, nativeFailure(n.config.Provider, "run", err)
+	}
+	defer n.router.end(turnScope)
 	n.tools.begin(callbackCtx, emit)
 	n.conn.beginMessageCallbacks(callbackCtx)
 	defer func() { n.conn.endMessageCallbacks(callbackCtx); n.tools.end() }()
@@ -284,11 +295,11 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	err = nil
 	switch n.config.Provider {
 	case Codex:
-		response, err = n.runCodex(runCtx, input.([]map[string]any), nativeEmit)
+		response, err = n.runCodex(runCtx, input.([]map[string]any), nativeEmit, turnScope)
 	case Claude:
-		response, err = n.runClaude(runCtx, input, nativeEmit)
+		response, err = n.runClaude(runCtx, input, nativeEmit, turnScope)
 	case Antigravity:
-		response, err = n.runAntigravity(runCtx, input.([]map[string]any), nativeEmit)
+		response, err = n.runAntigravity(runCtx, input.([]map[string]any), nativeEmit, turnScope)
 	}
 	// A native result ends the interaction window even while output delivery
 	// drains. Late user handlers cannot answer a later message.
@@ -312,16 +323,32 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	return response, nativeFailure(n.config.Provider, "run", err)
 }
 func (r *SDKRuntime) CloseAgent(ctx context.Context, id string) error {
+	_, err := r.CloseAgentWithNativeChildren(ctx, id)
+	return err
+}
+
+// CloseAgentWithNativeChildren closes the owned instance and hands its final
+// recovery view directly to the caller, without retaining a closed-agent registry
+// or waiting for observer/user callbacks. A timeout returns a lost partial view.
+func (r *SDKRuntime) CloseAgentWithNativeChildren(ctx context.Context, id string) (NativeChildSnapshot, error) {
 	r.mu.Lock()
 	n := r.agents[id]
 	delete(r.agents, id)
 	r.mu.Unlock()
 	if n == nil {
-		return nil
+		return NativeChildSnapshot{}, nil
 	}
 	n.tools.close()
 	n.conn.close()
-	return nil
+	if n.router == nil {
+		return NativeChildSnapshot{}, nil
+	}
+	select {
+	case <-n.router.done:
+		return n.router.snapshot(), nil
+	case <-ctx.Done():
+		return lostChildSnapshot(n.router.snapshot(), ctx.Err()), ctx.Err()
+	}
 }
 
 func nativeAuthStatus(ctx context.Context, path string, p Provider, env []string, billing BillingMode) error {
