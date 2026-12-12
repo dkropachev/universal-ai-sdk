@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -416,6 +417,9 @@ func TestCorrelationUnicodeRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// A task handle does not retain its Agent owner after the final Status
+			// call. Keep ownership through task completion and persistence checks.
+			defer runtime.KeepAlive(a)
 			var h *TaskHandle
 			if content {
 				h, err = a.MessageContentWithOptions(ctx, MessageOptions{correlation}, ContentBlock{Type: ContentText, Text: "work"})
@@ -438,6 +442,9 @@ func TestCorrelationUnicodeRoundTrip(t *testing.T) {
 			if len(status.Tasks) != 1 || status.Tasks[0].Correlation != correlation || status.Tasks[0].TaskID != request.TaskID {
 				t.Fatalf("snapshot labels changed: %+v", status)
 			}
+			// Collect while the backend is blocked, after the final Agent method
+			// call, to exercise the owner's explicit lifetime boundary.
+			runtime.GC()
 			close(release)
 			result, err := h.Wait(ctx)
 			if err != nil {
