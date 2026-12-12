@@ -59,6 +59,7 @@ type message struct {
 	accepted    time.Time
 	handle      *TaskHandle
 	queued      chan struct{} // Closed after the synchronous acceptance callback returns.
+	event       func(Event)
 }
 
 type controller struct {
@@ -78,6 +79,8 @@ type controller struct {
 	baseline *NativeAccounting
 	ran      bool
 	closeErr error
+	lease    *Collaboration
+	retiring sync.WaitGroup
 }
 
 func New(options Options) (*Orchestrator, error) {
@@ -286,6 +289,21 @@ func (c *controller) submitContent(ctx context.Context, prompt string, blocks []
 }
 
 func (c *controller) submitOptions(ctx context.Context, prompt string, blocks []ContentBlock, options MessageOptions) (*TaskHandle, error) {
+	return c.submitOwned(ctx, prompt, blocks, options, nil, nil)
+}
+
+func (c *controller) submitOwned(ctx context.Context, prompt string, blocks []ContentBlock, options MessageOptions, owner *Collaboration, event func(Event)) (*TaskHandle, error) {
+	c.mu.Lock()
+	var ownershipErr error
+	if c.closed {
+		ownershipErr = ErrClosed
+	} else if c.lease != owner {
+		ownershipErr = ErrAgentLeased
+	}
+	c.mu.Unlock()
+	if ownershipErr != nil {
+		return nil, ownershipErr
+	}
 	if err := options.Correlation.validate(); err != nil {
 		return nil, err
 	}
@@ -310,6 +328,10 @@ func (c *controller) submitOptions(ctx context.Context, prompt string, blocks []
 		c.mu.Unlock()
 		return nil, ErrClosed
 	}
+	if c.lease != owner {
+		c.mu.Unlock()
+		return nil, ErrAgentLeased
+	}
 	id := newID()
 	if err := c.team.work.accept(c.work, id, options.Correlation); err != nil {
 		c.mu.Unlock()
@@ -318,7 +340,7 @@ func (c *controller) submitOptions(ctx context.Context, prompt string, blocks []
 	workCtx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(c.ctx, cancel)
 	h := &TaskHandle{done: make(chan struct{})}
-	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h, queued: make(chan struct{})}
+	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h, queued: make(chan struct{}), event: event}
 	c.handles = append(c.handles, h)
 	c.queue = append(c.queue, m)
 	select {
@@ -419,6 +441,10 @@ func (c *controller) shutdown() {
 }
 
 func (c *controller) release() {
+	// The loop can finish while independently retired queue entries are still
+	// publishing cancellation/accounting. No retirement can start after the loop
+	// observes an empty queue under c.mu.
+	c.retiring.Wait()
 	if b, ok := c.team.backend.(BackendCloser); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		c.closeErr = b.CloseAgent(ctx, c.id)
@@ -460,9 +486,40 @@ func (c *controller) loop() {
 	}
 }
 
+// cancelQueued retires a collaboration message only while it still belongs to
+// the queue. Dequeued turns keep their normal completion path so running partial
+// results and cumulative accounting are never replaced by a synthetic outcome.
+func (c *controller) cancelQueued(task *TaskHandle) bool {
+	c.mu.Lock()
+	var cancelled *message
+	for i, m := range c.queue {
+		if m.handle == task {
+			c.retiring.Add(1)
+			cancelled = m
+			copy(c.queue[i:], c.queue[i+1:])
+			c.queue[len(c.queue)-1] = nil
+			c.queue = c.queue[:len(c.queue)-1]
+			m.cancel() // execute must take its no-model cancellation path.
+			break
+		}
+	}
+	c.mu.Unlock()
+	if cancelled == nil {
+		return false
+	}
+	defer c.retiring.Done()
+	// A cancellation cannot overtake the synchronous acceptance callback.
+	<-cancelled.queued
+	c.execute(cancelled)
+	return true
+}
+
 func (c *controller) emit(m *message, e Event) {
 	e.TaskID, e.AgentID, e.Agent, e.Provider = m.id, c.id, c.name, c.config.Provider
 	e.Correlation = m.correlation
+	if m.event != nil {
+		m.event(e)
+	}
 	if c.team.onEvent != nil {
 		c.team.onEvent(e)
 	}
@@ -493,9 +550,9 @@ func (c *controller) execute(m *message) {
 				return
 			}
 			emit(Event{Type: "task.started"})
-			// A callback may cancel after the earlier admission check. Unlimited
-			// callers retain their existing backend cancellation contract.
-			if limited {
+			// A callback or collaboration overflow may cancel after admission.
+			// Ordinary unlimited callers retain their backend cancellation contract.
+			if limited || m.event != nil {
 				if runErr = m.ctx.Err(); runErr != nil {
 					return
 				}
@@ -518,7 +575,9 @@ func (c *controller) execute(m *message) {
 	} else {
 		c.team.work.finalize(c.work, m.id, false, nil, cost, false)
 	}
-	if !c.ran || cost.AppliedRates == nil {
+	// Cancelled queue entries may finalize beside a native turn. They never
+	// inspect or update that turn's cumulative accounting baseline.
+	if cost.AppliedRates == nil {
 		cost = estimate(nil, nil, false, c.config, c.team.prices)
 	}
 	if limited && !invoked {
