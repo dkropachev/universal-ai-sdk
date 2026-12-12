@@ -15,7 +15,7 @@ import (
 )
 
 var toolName = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9_]{0,63}$`)
-var ErrClosed = errors.New("agent or orchestrator is closed")
+var ErrClosed = typed(ErrUnavailable, "agent or orchestrator is closed")
 
 // Orchestrator owns configuration, wrapper-created agents and private controllers.
 // Call Close to cancel work and release all remaining controllers.
@@ -488,6 +488,9 @@ func (c *controller) execute(m *message) {
 	}
 	data, _ := json.Marshal(cost)
 	emit(Event{Type: kind, Data: data})
+	if (errors.Is(runErr, context.Canceled) || errors.Is(runErr, context.DeadlineExceeded)) && !errors.Is(runErr, ErrInterrupted) {
+		runErr = errors.Join(&Error{Kind: ErrInterrupted, Provider: safeProvider(c.config.Provider), Operation: "message"}, runErr)
+	}
 	m.handle.outcome = Outcome{Result: result, Err: runErr}
 	c.team.work.complete(c.work, m.handle.done)
 }

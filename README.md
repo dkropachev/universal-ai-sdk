@@ -201,3 +201,28 @@ The former public session/resume types, session accessors, native protocol clien
 GitHub Actions runs formatting, unit/subprocess/race tests, vet, dependency checks and downstream compilation on pushes and pull requests with Go 1.22 and the current stable Go release. Authenticated live tests remain explicit local opt-ins; CI requires no provider credentials.
 
 Pushing a version tag such as `v0.1.0` runs the same checks before creating a GitHub release with Linux amd64/arm64 workflow examples and SHA-256 checksums. These packages do not include provider binaries or credentials; use the setup example to install the pinned runtimes. Go consumers import the library at the version tag. No release is created merely by pushing to `main`.
+
+## Errors and capability discovery
+
+Use `errors.Is(err, agents.ErrAuthenticationRequired)` for categories and `errors.As(err, &sdkError)` with `var sdkError *agents.Error` for safe provider/operation context. Categories include `ErrUnsupportedFeature`, `ErrUnavailable`, `ErrModelUnavailable` (also unavailable), `ErrProtocolFailure`, `ErrConversationLost`, `ErrBackpressure`, `ErrOwnershipConflict`, `ErrInterrupted` and `ErrNativeFailure`. Existing sentinels such as `ErrQueueFull`, `ErrUnsupportedContent`, `ErrUnsupportedOutputSchema` and question/stream errors still match. Wrapped `context.Canceled` and `context.DeadlineExceeded` remain usable. Task cancellation is interrupted; canceling a wait stops only that wait.
+
+Native classification uses explicit fields in the [pinned error contracts](contracts/errors.md). Generic provider errors stay `ErrNativeFailure`; diagnostic text is never parsed for authentication or model availability. Native errors retain no raw frames, stderr or arbitrary payload through their unwrap chain. Custom backend errors retain their existing behavior.
+
+```go
+reviewed, err := agents.ReviewedCapabilities(agents.Antigravity) // pure, before setup
+if err != nil {
+    return err
+}
+images := reviewed.Lookup(agents.FeatureImages)
+// images.Support describes the reviewed shared adapter.
+// images.Availability is unknown until the peer advertises a value.
+cached, err := agent.Capabilities() // cached observations; no native request
+```
+
+`SupportSupported`, `SupportUnsupported` and `SupportUnknown` describe the shared adapter. `AvailabilityAvailable`, `AvailabilityUnavailable` and `AvailabilityUnknown` independently describe cached runtime observations. A supported feature with an explicit false advertisement is unavailable; an absent advertisement is unknown. Check both fields. `Evidence` names the reviewed contract; `RuntimeEvidence` names the observed field. Unknown feature names return unknown. `BindingFeatures` preserves the native manifest's reviewed claims, including native features the shared adapter does not expose. Shared interrupt, fork and resume are unsupported; this query adds no such operations.
+
+Snapshots are independent copies with a binding version, protocol, observation time and state. Static state is `reviewed`; initialized native state is `initialized`; an unusable native instance is `lost`. Existing ACP initialization supplies image/resource, HTTP MCP and instruction advertisements. Its requested model's membership in an explicitly returned session catalog is a separate observation; a missing catalog remains unknown, even if model selection succeeds. Catalog membership does not establish entitlement or guarantee model-level content support. Codex and Claude do not advertise these shared feature booleans in their current initialization contracts, so their runtime availability remains unknown. This API does not submit a prompt to discover more information or refresh credentials/entitlements. Image/resource support covers only the [documented content subsets](#images-and-resources).
+
+`SDKRuntime.Capabilities(logicalAgentID)` reads the same cache and returns `ErrUnavailable` for missing or closed agents. Prefer `Agent.Capabilities()` to keep instance identity private. Custom backends can implement optional `BackendCapabilities`; existing backends compile unchanged and otherwise return an unknown snapshot. A closed agent returns `ErrClosed`, which also matches unavailable.
+
+Recover explicitly: authenticate with `SDKRuntime.Login` when required; change unsupported input/configuration; check provider access for unavailable models or features; wait or reduce submissions after backpressure; resolve conflicting ownership/configuration before retrying initialization. A protocol failure, native interruption or lost conversation can leave execution uncertain. Inspect the outcome and start a new agent when appropriate. Conversation loss describes this SDK instance's inability to continue, not proof that a provider deleted persisted history. Accepted work is never replayed automatically; retries can duplicate effects.

@@ -1,0 +1,14 @@
+{
+  "version": "0.172.0",
+  "source": "Official pinned binary app-server generate-json-schema",
+  "schemaSha256": {
+    "TurnCompletedNotification.json": "2396e8b74110357fc1186f4d8299e0104ecc88cd9819f47dd3fd094ee5b25f2e",
+    "GetAccountResponse.json": "588bac1dacbcf8d0676f2c31d9d5750e8baaee5c3062ef820ae4e6ee68687418"
+  },
+  "terminalErrorField": "turn.error.codexErrorInfo",
+  "authenticationRequired": "unauthorized",
+  "modelUnavailable": "modelNotFound",
+  "otherVariants": "unknown; no message parsing",
+  "cancellation": "turn.status=interrupted",
+  "accountAuthentication": "account=null and requiresOpenaiAuth=true"
+}

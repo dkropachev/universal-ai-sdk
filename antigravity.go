@@ -18,16 +18,16 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 		} `json:"agentInfo"`
 		AgentCapabilities struct {
 			Prompt struct {
-				Image           bool `json:"image"`
-				EmbeddedContext bool `json:"embeddedContext"`
+				Image           *bool `json:"image"`
+				EmbeddedContext *bool `json:"embeddedContext"`
 			} `json:"promptCapabilities"`
 			MCP struct {
-				HTTP bool `json:"http"`
+				HTTP *bool `json:"http"`
 			} `json:"mcpCapabilities"`
 			Meta struct {
 				Antigravity struct {
 					SystemPrompt struct {
-						Append bool `json:"append"`
+						Append *bool `json:"append"`
 					} `json:"systemPrompt"`
 				} `json:"antigravity"`
 			} `json:"_meta"`
@@ -37,11 +37,16 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 		return err
 	}
 	if init.ProtocolVersion != 1 || init.AgentInfo.Version != "1.5.28" {
-		return errors.New("unsupported Antigravity ACP binding")
+		return typed(ErrProtocolFailure, "unsupported Antigravity ACP binding")
 	}
-	n.promptImages, n.promptResources = init.AgentCapabilities.Prompt.Image, init.AgentCapabilities.Prompt.EmbeddedContext
-	if n.config.Instructions != "" && !init.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append {
-		return errors.New("Antigravity does not advertise prompt-append support")
+	n.promptImages = advertisedTrue(init.AgentCapabilities.Prompt.Image)
+	n.promptResources = advertisedTrue(init.AgentCapabilities.Prompt.EmbeddedContext)
+	n.observeCapability(FeatureImages, init.AgentCapabilities.Prompt.Image, "initialize.agentCapabilities.promptCapabilities.image")
+	n.observeCapability(FeatureResources, init.AgentCapabilities.Prompt.EmbeddedContext, "initialize.agentCapabilities.promptCapabilities.embeddedContext")
+	n.observeCapability(FeatureHTTPTools, init.AgentCapabilities.MCP.HTTP, "initialize.agentCapabilities.mcpCapabilities.http")
+	n.observeCapability(FeatureInstructions, init.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append, "initialize.agentCapabilities._meta.antigravity.systemPrompt.append")
+	if n.config.Instructions != "" && !advertisedTrue(init.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append) {
+		return typed(ErrUnavailable, "Antigravity does not advertise prompt-append support")
 	}
 	if billing == API {
 		method := "gemini-api-key"
@@ -55,7 +60,7 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 			}
 		}
 		if !advertised {
-			return errors.New("Antigravity does not advertise the requested API authentication method")
+			return typed(ErrUnavailable, "Antigravity does not advertise the requested API authentication method")
 		}
 		if err := n.conn.call(ctx, "authenticate", map[string]any{"methodId": method}, nil); err != nil {
 			return err
@@ -67,8 +72,8 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 	}
 	servers := []any{}
 	if len(n.tools.tools()) > 0 {
-		if !init.AgentCapabilities.MCP.HTTP {
-			return errors.New("Antigravity does not advertise HTTP MCP support")
+		if !advertisedTrue(init.AgentCapabilities.MCP.HTTP) {
+			return typed(ErrUnavailable, "Antigravity does not advertise HTTP MCP support")
 		}
 		servers = append(servers, map[string]any{"type": "http", "name": "universal", "url": n.tools.url, "headers": []map[string]any{{"name": "Authorization", "value": "Bearer " + n.tools.token}}})
 	}
@@ -79,7 +84,7 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 	var session struct {
 		SessionID string `json:"sessionId"`
 		Models    *struct {
-			AvailableModels []struct {
+			AvailableModels *[]struct {
 				ModelID string `json:"modelId"`
 			} `json:"availableModels"`
 		} `json:"models"`
@@ -88,20 +93,23 @@ func (n *nativeAgent) initAntigravity(ctx context.Context, env []string, billing
 		return err
 	}
 	if session.SessionID == "" {
-		return errors.New("Antigravity session response has no identifier")
+		return typed(ErrProtocolFailure, "Antigravity session response has no identifier")
 	}
 	n.conversation = session.SessionID
 	if n.config.Model != "" {
 		found := false
-		if session.Models != nil {
-			for _, m := range session.Models.AvailableModels {
+		if session.Models != nil && session.Models.AvailableModels != nil {
+			for _, m := range *session.Models.AvailableModels {
 				if m.ModelID == n.config.Model {
 					found = true
 				}
 			}
 		}
-		if !found {
-			return errors.New("requested model is unavailable in Antigravity ACP's advertised catalog; partner models cannot be assumed available")
+		if session.Models != nil && session.Models.AvailableModels != nil {
+			n.observeCapability(FeatureModelSelection, &found, "session/new.models.availableModels; requested model membership")
+		}
+		if session.Models != nil && session.Models.AvailableModels != nil && !found {
+			return typed(ErrModelUnavailable, "requested model is unavailable in Antigravity ACP's advertised catalog; partner models cannot be assumed available")
 		}
 		if err := n.conn.call(ctx, "session/set_model", map[string]any{"sessionId": n.conversation, "modelId": n.config.Model}, nil); err != nil {
 			return err
@@ -150,7 +158,7 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, input []map[string]any
 			} `json:"update"`
 		}
 		if json.Unmarshal(f.Params, &p) != nil {
-			return errors.New("malformed ACP update")
+			return typed(ErrProtocolFailure, "malformed ACP update")
 		}
 		if p.SessionID != n.conversation {
 			return nil
@@ -164,7 +172,7 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, input []map[string]any
 				Text string `json:"text"`
 			}
 			if json.Unmarshal(p.Update.Content, &content) != nil {
-				return errors.New("malformed ACP message content")
+				return typed(ErrProtocolFailure, "malformed ACP message content")
 			}
 			if content.Type == "text" {
 				answer.WriteString(content.Text)
@@ -225,6 +233,9 @@ func (n *nativeAgent) runAntigravity(ctx context.Context, input []map[string]any
 					if ended.err != nil {
 						return response, ended.err
 					}
+					if ended.value.StopReason == "cancelled" {
+						return response, typed(ErrInterrupted, "native prompt interrupted")
+					}
 					if ended.value.StopReason != "end_turn" {
 						return response, errors.New("Antigravity prompt did not complete normally")
 					}
@@ -246,3 +257,5 @@ func acpProgressKind(kind string) string {
 		return "tool"
 	}
 }
+
+func advertisedTrue(v *bool) bool { return v != nil && *v }

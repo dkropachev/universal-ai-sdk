@@ -20,7 +20,7 @@ import (
 
 var (
 	ErrInvalidContent     = errors.New("invalid message content")
-	ErrUnsupportedContent = errors.New("unsupported message content feature")
+	ErrUnsupportedContent = typed(ErrUnsupportedFeature, "unsupported message content feature")
 )
 
 // These are SDK admission bounds, not selected-model or provider limits.

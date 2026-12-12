@@ -199,10 +199,10 @@ func verifyVersion(ctx context.Context, path string, b binding, env []string) er
 	cmd.Env = mergeEnv(env, []string{"DISABLE_AUTOUPDATER=1", "AGY_CLI_DISABLE_AUTO_UPDATE=1"})
 	output, err := cmd.Output()
 	if err != nil {
-		return errors.New("native version check failed; check OS dependencies")
+		return errors.Join(typed(ErrUnavailable, "native version check failed; check OS dependencies"), probeCtx.Err())
 	}
 	if strings.TrimSpace(string(output)) != b.VersionOutput {
-		return fmt.Errorf("native version mismatch; requires %s exactly", b.Version)
+		return typed(ErrProtocolFailure, "native version mismatch; reinstall the pinned runtime explicitly")
 	}
 	return nil
 }

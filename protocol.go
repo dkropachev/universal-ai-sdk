@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -88,7 +86,7 @@ func openConnection(executable string, args, env []string, cwd string, rpc bool,
 		writer.Close()
 		c.stdin.Close()
 		cancel()
-		return nil, errors.New("start native harness failed; check installed runtime and OS dependencies")
+		return nil, typed(ErrUnavailable, "start native harness failed; check installed runtime and OS dependencies")
 	}
 	writer.Close()
 	go func() { _ = c.cmd.Wait(); close(c.exited) }()
@@ -111,7 +109,7 @@ func (c *connection) failure() error {
 	if c.err != nil {
 		return c.err
 	}
-	return errors.New("native connection lost; start a new agent explicitly")
+	return typed(ErrConversationLost, "native connection lost; start a new agent explicitly")
 }
 func (c *connection) send(value any) error { return c.sendContext(c.ctx, value) }
 
@@ -120,7 +118,7 @@ func (c *connection) send(value any) error { return c.sendContext(c.ctx, value) 
 func (c *connection) sendContext(ctx context.Context, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
-		return errors.New("cannot encode native protocol frame")
+		return typed(ErrProtocolFailure, "cannot encode native protocol frame")
 	}
 	data = append(data, '\n')
 	c.writeMu.Lock()
@@ -133,7 +131,8 @@ func (c *connection) sendContext(ctx context.Context, value any) error {
 	}
 	_, err = c.stdin.Write(data)
 	if err != nil {
-		c.fail(errors.New("native protocol write failed; conversation cannot continue"))
+		err = typed(ErrProtocolFailure, "native protocol write failed; conversation cannot continue")
+		c.fail(err)
 	}
 	return err
 }
@@ -167,11 +166,11 @@ func (c *connection) call(ctx context.Context, method string, params, result any
 	select {
 	case f := <-reply:
 		if f.Error != nil {
-			return fmt.Errorf("native %s rejected (code %d); inspect native application locally for details", method, f.Error.Code)
+			return &nativeRPCError{code: f.Error.Code, method: method}
 		}
 		if result != nil {
 			if err := json.Unmarshal(f.Result, result); err != nil {
-				return fmt.Errorf("invalid %s response", method)
+				return typed(ErrProtocolFailure, "invalid native response")
 			}
 		}
 		return nil
@@ -201,19 +200,19 @@ func (c *connection) read(reader io.ReadCloser) {
 		}
 		envelope.wireFrame = &f
 		if err := json.Unmarshal(scanner.Bytes(), &envelope); err != nil {
-			c.fail(errors.New("malformed native JSON frame"))
+			c.fail(typed(ErrProtocolFailure, "malformed native JSON frame"))
 			return
 		}
 		if c.rpc && len(envelope.Error) > 0 {
 			if err := json.Unmarshal(envelope.Error, &f.Error); err != nil {
-				c.fail(errors.New("malformed native RPC error"))
+				c.fail(typed(ErrProtocolFailure, "malformed native RPC error"))
 				return
 			}
 		}
 		f.raw = append(json.RawMessage(nil), scanner.Bytes()...)
 		if !c.rpc {
 			if f.Type == "" {
-				c.fail(errors.New("native frame has no type"))
+				c.fail(typed(ErrProtocolFailure, "native frame has no type"))
 				return
 			}
 			switch f.Type {
@@ -224,7 +223,7 @@ func (c *connection) read(reader io.ReadCloser) {
 					Response  json.RawMessage `json:"response"`
 				}
 				if json.Unmarshal(f.Response, &response) != nil || response.RequestID == "" {
-					c.fail(errors.New("malformed native control response"))
+					c.fail(typed(ErrProtocolFailure, "malformed native control response"))
 					return
 				}
 				f.ID = json.RawMessage(response.RequestID)
@@ -247,11 +246,11 @@ func (c *connection) read(reader io.ReadCloser) {
 			hasID := len(f.ID) > 0 && string(f.ID) != "null"
 			key, valid := rpcIDKey(f.ID)
 			if hasID && !valid {
-				c.fail(errors.New("malformed native RPC identifier"))
+				c.fail(typed(ErrProtocolFailure, "malformed native RPC identifier"))
 				return
 			}
 			if len(f.Result) > 0 && f.Error != nil {
-				c.fail(errors.New("native RPC response contains both result and error"))
+				c.fail(typed(ErrProtocolFailure, "native RPC response contains both result and error"))
 				return
 			}
 			if f.Method != "" && hasID {
@@ -260,7 +259,7 @@ func (c *connection) read(reader io.ReadCloser) {
 			}
 			if f.Method == "" {
 				if !hasID || (len(f.Result) == 0 && f.Error == nil) {
-					c.fail(errors.New("malformed native RPC response"))
+					c.fail(typed(ErrProtocolFailure, "malformed native RPC response"))
 					return
 				}
 				c.deliver(key, f)
@@ -272,12 +271,12 @@ func (c *connection) read(reader io.ReadCloser) {
 					RequestID json.RawMessage `json:"requestId"`
 				}
 				if json.Unmarshal(f.Params, &resolved) != nil || resolved.ThreadID == "" {
-					c.fail(errors.New("malformed native request resolution"))
+					c.fail(typed(ErrProtocolFailure, "malformed native request resolution"))
 					return
 				}
 				resolvedKey, ok := rpcIDKey(resolved.RequestID)
 				if !ok {
-					c.fail(errors.New("malformed native request resolution"))
+					c.fail(typed(ErrProtocolFailure, "malformed native request resolution"))
 					return
 				}
 				c.cancelCallback(resolvedKey)
@@ -287,11 +286,15 @@ func (c *connection) read(reader io.ReadCloser) {
 		select {
 		case c.events <- f:
 		default:
-			c.fail(errors.New("native event backlog exceeded; conversation cannot continue"))
+			c.fail(typed(ErrBackpressure, "native event backlog exceeded; conversation cannot continue"))
 			return
 		}
 	}
-	c.fail(errors.New("native protocol ended; conversation cannot continue"))
+	if scanner.Err() != nil {
+		c.fail(typed(ErrProtocolFailure, "native protocol read failed or frame exceeded limit"))
+		return
+	}
+	c.fail(typed(ErrConversationLost, "native protocol ended; conversation cannot continue"))
 }
 func (c *connection) deliver(id string, f wireFrame) {
 	c.mu.Lock()
@@ -301,7 +304,7 @@ func (c *connection) deliver(id string, f wireFrame) {
 		select {
 		case ch <- f:
 		default:
-			c.fail(errors.New("duplicate native response"))
+			c.fail(typed(ErrProtocolFailure, "duplicate native response"))
 		}
 	}
 }
@@ -327,7 +330,7 @@ func (c *connection) endMessageCallbacks(ctx context.Context) {
 
 func (c *connection) callback(id string, f wireFrame) {
 	if id == "" {
-		c.fail(errors.New("native callback has no id"))
+		c.fail(typed(ErrProtocolFailure, "native callback has no id"))
 		return
 	}
 	c.mu.Lock()
@@ -339,7 +342,7 @@ func (c *connection) callback(id string, f wireFrame) {
 	if _, ok := c.callbacks[id]; ok {
 		c.mu.Unlock()
 		cancel()
-		c.fail(errors.New("duplicate native callback"))
+		c.fail(typed(ErrProtocolFailure, "duplicate native callback"))
 		return
 	}
 	c.callbacks[id] = cancel
@@ -350,13 +353,13 @@ func (c *connection) callback(id string, f wireFrame) {
 		var value any
 		var err error
 		if c.handler == nil {
-			err = errors.New("unsupported callback")
+			err = typed(ErrProtocolFailure, "unsupported callback")
 		} else {
 			func() {
 				defer func() {
 					if recover() != nil {
 						value = nil
-						err = errors.New("native callback panicked")
+						err = typed(ErrProtocolFailure, "native callback panicked")
 					}
 				}()
 				value, err = c.handler(ctx, f)

@@ -37,7 +37,7 @@ type NativeProgressEvent struct {
 }
 
 var (
-	ErrStreamBackpressure = errors.New("native output event buffer exceeded")
+	ErrStreamBackpressure = typed(ErrBackpressure, "native output event buffer exceeded")
 	ErrStreamHandler      = errors.New("native output event callback panicked")
 )
 

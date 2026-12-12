@@ -23,7 +23,12 @@ func validateNative(c AgentConfig) error {
 }
 
 // validateNativeOptions checks the remaining options after schema compilation.
-func validateNativeOptions(c AgentConfig) error {
+func validateNativeOptions(c AgentConfig) (err error) {
+	defer func() {
+		if err != nil {
+			err = &Error{Kind: ErrUnsupportedFeature, Provider: safeProvider(c.Provider), Operation: "configure", cause: safeNativeSentinels(err)}
+		}
+	}()
 	if c.Provider != Codex && c.Provider != Claude && c.Provider != Antigravity {
 		return errors.New("unsupported native provider")
 	}

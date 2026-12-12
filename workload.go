@@ -2,14 +2,13 @@ package agents
 
 import (
 	"context"
-	"errors"
 	"runtime"
 	"sort"
 	"sync"
 )
 
 // ErrQueueFull rejects a message before acceptance, without a task or ledger row.
-var ErrQueueFull = errors.New("agent message queue is full")
+var ErrQueueFull = typed(ErrBackpressure, "agent message queue is full")
 
 // QueueStatus counts accepted work at one instant. Queued messages have no
 // execution slots, including a head waiting for admission. Running messages

@@ -11,7 +11,7 @@ import (
 
 var (
 	ErrInvalidOutputSchema     = errors.New("invalid output schema")
-	ErrUnsupportedOutputSchema = errors.New("native provider does not support output schemas")
+	ErrUnsupportedOutputSchema = typed(ErrUnsupportedFeature, "native provider does not support output schemas")
 	ErrInvalidStructuredOutput = errors.New("invalid structured output")
 	ErrNoStructuredOutput      = errors.New("structured output is unavailable")
 	ErrDecodeStructuredOutput  = errors.New("cannot decode structured output")
