@@ -320,3 +320,9 @@ summary := team.Ledger().SummaryFor(agents.SpendingFilter{
 
 Old ledger rows keep absent identity fields empty and unknown costs unknown.
 A collaboration filter does not assign an identity to an old unlabelled row.
+
+### Workspace isolation and cleanup
+
+Use `PrepareWorkspace` with `CallerWorkspace` to bind a caller-prepared directory before agent startup. Resource ownership is independent of agent ownership: closing or replacing an agent never implicitly cleans its workspace. Explicit `PreserveWorkspace` and `RemoveCleanWorkspace` policies retain caller directories, modified worktrees, and uncertain leftovers. `Snapshot` keeps ownership, paths, and failures inspectable.
+
+Native isolation requires an optional backend contract with verified capability, creation receipts, and host-controlled cleanup. The pinned shared adapters currently reject native isolation; their ordinary working-directory options do not imply worktree creation. See [workspace ownership, usage, and provider limits](sdks/workspaces.md).
