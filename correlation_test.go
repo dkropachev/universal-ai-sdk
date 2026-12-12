@@ -157,7 +157,12 @@ func TestCorrelationReplacementAndLegacyLedger(t *testing.T) {
 			t.Fatal(err)
 		}
 		ids = append(ids, a.Status().AgentID)
-		if err := a.Close(); err != nil {
+		// Close has no context parameter; bound the fixture operation separately
+		// so a missing controller completion cannot block test cleanup.
+		_, err = contentTestCall(t, ctx, func() (struct{}, error) {
+			return struct{}{}, a.Close()
+		})
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
