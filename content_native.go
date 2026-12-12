@@ -37,7 +37,7 @@ func (n *nativeAgent) checkContent(content []ContentBlock) error {
 				return ErrUnsupportedContent
 			}
 		case ContentResourceLink:
-			if n.config.Provider != Antigravity {
+			if n.config.Provider != Antigravity || block.ResourceLink == nil || block.ResourceLink.MediaType != "" {
 				return ErrUnsupportedContent
 			}
 		default:
@@ -120,9 +120,6 @@ func (n *nativeAgent) nativeInput(ctx context.Context, prompt string, content []
 		case ContentResourceLink:
 			resource := block.ResourceLink
 			wire = map[string]any{"type": "resource_link", "uri": resource.URI, "name": resource.Name}
-			if resource.MediaType != "" {
-				wire["mimeType"] = resource.MediaType
-			}
 		}
 		input = append(input, wire)
 	}

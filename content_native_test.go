@@ -126,7 +126,7 @@ func TestNativeOrderedContentAndRedaction(t *testing.T) {
 				blocks = append(blocks, ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: "urn:private-document-identity", MediaType: "text/plain", Data: []byte("private-document-body")}}, ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: "urn:private-pdf-identity", MediaType: "application/pdf", Data: []byte("%PDF-private-body")}})
 			}
 			if provider == Antigravity {
-				blocks = append(blocks, ContentBlock{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "https://example.invalid/private-resource", Name: "private-resource-name", MediaType: "text/plain"}})
+				blocks = append(blocks, ContentBlock{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "https://example.invalid/private-resource", Name: "private-resource-name"}})
 			}
 			result, err := contentTestRunContent(t, ctx, team, "a", blocks...)
 			if err != nil || result.Text != "content-fixture" {
@@ -180,7 +180,7 @@ func TestNativeOrderedContentAndRedaction(t *testing.T) {
 				if !reflect.DeepEqual(wire[4], map[string]any{"type": "resource", "resource": map[string]any{"uri": "urn:private-pdf-identity", "mimeType": "application/pdf", "blob": base64.StdEncoding.EncodeToString([]byte("%PDF-private-body"))}}) {
 					t.Fatal("embedded PDF mapping differs")
 				}
-				if !reflect.DeepEqual(wire[5], map[string]any{"type": "resource_link", "uri": "https://example.invalid/private-resource", "name": "private-resource-name", "mimeType": "text/plain"}) {
+				if !reflect.DeepEqual(wire[5], map[string]any{"type": "resource_link", "uri": "https://example.invalid/private-resource", "name": "private-resource-name"}) {
 					t.Fatal("link mapping differs")
 				}
 			}
@@ -214,6 +214,7 @@ func TestNativeContentRejectionPreservesConversation(t *testing.T) {
 	}{
 		{"codex-resource", Codex, "", resource}, {"codex-link", Codex, "", link}, {"claude-link", Claude, "", link},
 		{"claude-blob", Claude, "", ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: "urn:blob", MediaType: "application/octet-stream", Data: []byte("blob")}}},
+		{"acp-link-mime", Antigravity, "", ContentBlock{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "https://example.invalid/secret-link", Name: "secret-name", MediaType: "text/plain"}}},
 		{"acp-image-absent", Antigravity, "FIXTURE_NO_CONTENT_CAPS=1", ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: testContentPNG(t)}}},
 		{"acp-image-false", Antigravity, "FIXTURE_NO_CONTENT_IMAGE=1", ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: testContentPNG(t)}}},
 		{"acp-embedded-false", Antigravity, "FIXTURE_NO_CONTENT_RESOURCE=1", resource},

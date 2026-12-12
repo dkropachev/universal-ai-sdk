@@ -1,0 +1,38 @@
+{
+  "version": "1.5.28",
+  "platform": "linux-x64",
+  "archive": {
+    "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/linux-x64/cli_linux_x64.tar.gz",
+    "sha512": "011437903a2f6ecd91e7ad84730a8601429ae143efdbd3ffe1878147674bd5d083a692d6af5324dd85bb81806d7e78deacf0b97b2cb24e5a75711699597ebc11",
+    "member": "antigravity"
+  },
+  "binarySha256": "ac7c7ffdd49aad6a38cf7c71177782c29d2e8d6d7c7508951ba8674cca3dfb16",
+  "method": "Static Go reflection type metadata and bounded decoder/prompt-mapper disassembly from the checksum-matched ELF; no native invocation",
+  "publicACPModuleVersion": null,
+  "nativeTypes": {
+    "ImageContentBlock": ["data:string", "mimeType:string", "uri?:string"],
+    "EmbeddedResourceContentBlock": "resource:EmbeddedResource",
+    "EmbeddedResource": ["uri:string", "mimeType?:string", "text?:string", "blob?:string"],
+    "ResourceLinkContentBlock": ["uri:string", "name:string", "title?:string"]
+  },
+  "resourceLinkDecoder": {
+    "function": "messages.(*ContentBlocks).UnmarshalJSON",
+    "discriminator": "resource_link",
+    "typedDecodeCallAddress": "0x9153aa3",
+    "decodedTypeAddress": "0xfe95bd0",
+    "unknownFields": "No raw JSON or unknown-member map is stored; the decoder does not enable RejectUnknownMembers"
+  },
+  "resourceLinkPromptMapper": {
+    "function": "server.promptToUserMessage",
+    "typedBranchAddress": "0xd724a65",
+    "fields": ["uri", "name", "title"],
+    "mapping": "Whole-file URI uses fileItem; other URIs use resourceLinkText and appendLineItem. MIME metadata has no decoded field and does not reach either path."
+  },
+  "adapterSubset": {
+    "images": "Bounded base64 PNG/JPEG/GIF with actual promptCapabilities.image",
+    "embeddedResources": "URI, MIME and text/blob with actual promptCapabilities.embeddedContext",
+    "resourceLinks": "URI/name only; nonempty shared MediaType is explicitly rejected before admission rather than silently discarded",
+    "title": "Not exposed by the shared API"
+  },
+  "verificationLimits": "Static representation and decoder/mapping evidence do not establish live selected-model, MIME or size acceptance. No public dependency version is inferred from runtime moduledata or the current ACP v1 specification."
+}

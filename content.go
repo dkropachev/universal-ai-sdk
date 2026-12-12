@@ -71,6 +71,7 @@ type ResourceContent struct {
 
 // ResourceLinkContent is a reference, distinct from embedded content. The SDK
 // never downloads it; the native harness and its tools may access references.
+// MediaType is optional for custom backends; pinned native bindings reject it.
 type ResourceLinkContent struct {
 	URI       string
 	Name      string
