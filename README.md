@@ -332,9 +332,11 @@ Native isolation requires an optional backend contract with verified capability,
 Collaboration operation handlers currently support trusted custom `Backend`
 implementations that call prepared handlers directly with their SDK `Run` context.
 The bundled `SDKRuntime` adapters do not verify the exact originating SDK work of
-external native HTTP MCP calls. Their collaboration operations return
-`ErrCollaborationOrigin` (matching `ErrUnsupportedFeature`) before host code runs,
-including during an active parent turn. Ordinary native Go tools remain usable.
+external native HTTP MCP calls. These collaboration calls are rejected before
+host code runs, including during an active parent turn. Calls reaching a prepared
+handler return `ErrCollaborationOrigin` (matching `ErrUnsupportedFeature`);
+malformed inputs can fail earlier during schema validation. Ordinary native Go
+tools remain usable.
 The examples below require a trusted custom `backend`.
 
 `NewCollaboration(ctx, options)` supplies a shared bounded lifecycle for host code
@@ -534,11 +536,12 @@ External HTTP calls have explicitly unknown originating work in these adapters.
 They never inherit the active parent's collaboration execution stamp. A bearer
 endpoint token proves endpoint access, not main/child identity or original work.
 Even native thread/session identity or an asserted `_meta` field cannot supply
-that proof. Current Codex, Claude and Antigravity adapters therefore reject all
-HTTP collaboration-operation calls with the safe provenance error; attachment
-checks preparation but does not promise native origin support. This limitation
-concerns privileged collaboration dispatch, not native MCP or background-task
-capability. No operation is attributed to later work or a replacement membership
+that proof. Current Codex, Claude and Antigravity adapters therefore reject
+HTTP collaboration-operation calls. Calls reaching the prepared handler receive
+the safe provenance error; malformed inputs can fail earlier during schema
+validation. Attachment checks preparation but does not promise native origin
+support. This limitation concerns privileged collaboration dispatch, not native
+MCP or background-task capability. No operation is attributed to later work or a replacement membership
 by guessing from when its HTTP request arrives.
 
 Installing the catalog initially approves its operations. Host code can call
