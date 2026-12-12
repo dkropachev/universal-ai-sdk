@@ -51,7 +51,7 @@
     "resourceLinks": "URI/name only; nonempty shared MediaType is explicitly rejected before admission rather than silently discarded",
     "title": "Not exposed by the shared API"
   },
-  "verificationLimits": "Checksum-matched static decoder and prompt-mapper evidence establishes the generic-blob skip and whole-file text conversion described here. It does not establish live selected-model, full media validity or size acceptance. Native image/audio/video blob branches are not exposed as embedded resources by this adapter. No public dependency version is inferred from runtime moduledata or the current ACP v1 specification.",
+  "verificationLimits": "Checksum-matched static decoder and prompt-mapper evidence establishes the generic-blob skip and additional whole-file reference alongside preserved supplied nonempty text described here. It does not establish live selected-model, full media validity or size acceptance. Native image/audio/video blob branches are not exposed as embedded resources by this adapter. No public dependency version is inferred from runtime moduledata or the current ACP v1 specification.",
   "embeddedResourcePromptMapper": {
     "function": "server.promptToUserMessage",
     "typedBranchAddress": "0xd7241f9",
@@ -93,12 +93,11 @@
         "0xd7246e6",
         "0xd7246f3"
       ],
-      "textCheckAddress": "0xd7246f9",
       "uriOnlyFileItemCallRange": [
         "0xd72487f",
         "0xd7248a2"
       ],
-      "effect": "Whole-file URI is checked before supplied text; matching URI creates a file item without a text argument",
+      "effect": "A matching whole-file URI adds a URI-only file item, then the continuation appends supplied nonempty Text as a text block. The supplied nonempty text is preserved alongside the additional file reference.",
       "isWholeFileURIRange": [
         "0xd727660",
         "0xd727760"
@@ -107,7 +106,22 @@
       "fileItemRange": [
         "0xd725f20",
         "0xd726160"
-      ]
+      ],
+      "nonWholeFileTextCheckAddress": "0xd7246f9",
+      "wholeFileTextContinuation": {
+        "nonemptyTextCheckAddress": "0xd724911",
+        "originalTextLoadAddresses": [
+          "0xd724957",
+          "0xd72495f"
+        ],
+        "textBlockItemCallAddress": "0xd724967",
+        "textAppendAddress": "0xd7249d5",
+        "textBlockItemRange": [
+          "0xd726160",
+          "0xd726350"
+        ],
+        "preservedText": true
+      }
     }
   }
 }

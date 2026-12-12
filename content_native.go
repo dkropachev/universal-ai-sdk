@@ -39,8 +39,8 @@ func (n *nativeAgent) checkContent(content []ContentBlock) error {
 			}
 			if n.config.Provider == Antigravity {
 				scheme, _, _ := strings.Cut(block.Resource.URI, ":")
-				// The pinned mapper can replace embedded text with a file
-				// reference. Reject every file URI to preserve byte semantics.
+				// The pinned whole-file branch adds a file reference alongside
+				// supplied nonempty text. Reject file URIs to avoid that reference.
 				if strings.EqualFold(scheme, "file") {
 					return ErrUnsupportedContent
 				}
