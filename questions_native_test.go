@@ -80,6 +80,18 @@ func fixtureQuestions(p Provider, prompt, session, turn string, send func(any), 
 		}
 		if prompt == "questions-withdraw" {
 			send(map[string]any{"type": "control_cancel_request", "request_id": "typed-question"})
+			// Keep the native message active until withdrawal itself has canceled
+			// the handler. Completion must not independently satisfy this case.
+			for {
+				if _, err := os.Stat(os.Getenv("FIXTURE_QUESTION_CANCELED")); err == nil {
+					break
+				}
+				select {
+				case <-deadline.C:
+					os.Exit(30)
+				case <-tick.C:
+				}
+			}
 		}
 		return "Question no longer needed", true
 	}
@@ -250,7 +262,8 @@ func TestNativeQuestionWithdrawalAndLateCompletion(t *testing.T) {
 			dir := t.TempDir()
 			started := filepath.Join(dir, "started")
 			replies := filepath.Join(dir, "replies")
-			runtime := fixtureRuntime(t, Claude, "FIXTURE_QUESTION_STARTED="+started, "FIXTURE_QUESTION_REPLIES="+replies)
+			canceled := filepath.Join(dir, "canceled")
+			runtime := fixtureRuntime(t, Claude, "FIXTURE_QUESTION_STARTED="+started, "FIXTURE_QUESTION_REPLIES="+replies, "FIXTURE_QUESTION_CANCELED="+canceled)
 			done := make(chan struct{})
 			config := AgentConfig{Provider: Claude, OnQuestion: func(handlerCtx context.Context, r QuestionRequest) (QuestionResponse, error) {
 				if err := os.WriteFile(started, []byte("ready"), 0600); err != nil {
@@ -258,6 +271,9 @@ func TestNativeQuestionWithdrawalAndLateCompletion(t *testing.T) {
 				}
 				select {
 				case <-handlerCtx.Done():
+					if err := os.WriteFile(canceled, []byte("canceled"), 0600); err != nil {
+						t.Error(err)
+					}
 				case <-ctx.Done():
 					t.Error("question handler not canceled")
 				}
@@ -314,5 +330,95 @@ func TestNativeQuestionWithdrawalAndLateCompletion(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// Records complete protocol writes without a native process. callback() still
+// performs its real intake, scheduling, dispatch and response serialization.
+type questionReplyWriter struct{ replies chan []byte }
+
+func (w questionReplyWriter) Write(data []byte) (int, error) {
+	w.replies <- append([]byte(nil), data...)
+	return len(data), nil
+}
+func (questionReplyWriter) Close() error { return nil }
+
+func TestNativeQuestionIdleIntakeCannotAdoptSuccessor(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	var calls atomic.Int32
+	tools := &toolEndpoint{config: AgentConfig{Provider: Claude, OnQuestion: func(ctx context.Context, r QuestionRequest) (QuestionResponse, error) {
+		calls.Add(1)
+		return nativeQuestionAnswer(ctx, r)
+	}}}
+	native := &nativeAgent{config: AgentConfig{Provider: Claude}, tools: tools}
+	replies := make(chan []byte, 4)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	conn := &connection{ctx: ctx, callbacks: make(map[string]context.CancelFunc), stdin: questionReplyWriter{replies}}
+	conn.handler = func(parent context.Context, f wireFrame) (any, error) {
+		if f.RequestID == "startup" {
+			return map[string]any{"startup": true}, parent.Err()
+		}
+		if f.RequestID == "idle" {
+			close(entered)
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return native.callback(parent, f)
+	}
+	// Complete A, then intake an old question during the idle gap.
+	previous, cancelPrevious := context.WithCancel(ctx)
+	conn.beginMessageCallbacks(previous)
+	tools.begin(previous, func(Event) {})
+	cancelPrevious()
+	tools.end()
+	conn.endMessageCallbacks(previous)
+	request := json.RawMessage(`{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"header":"Language","question":"Old question","multiSelect":false,"options":[{"label":"Go","description":"Compiled"},{"label":"Rust","description":"Safe"}]}]}}`)
+	conn.callback("idle", wireFrame{Type: "control_request", RequestID: "idle", Request: request})
+	select {
+	case <-entered:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	// Install B before allowing native question dispatch. The intake ownership
+	// must stay idle, even though tools.current would now find B.
+	successor, cancelSuccessor := context.WithCancel(ctx)
+	defer cancelSuccessor()
+	conn.beginMessageCallbacks(successor)
+	tools.begin(successor, func(Event) {})
+	defer tools.end()
+	unblock()
+	nextReply := func() []byte {
+		select {
+		case data := <-replies:
+			return data
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+			return nil
+		}
+	}
+	data := nextReply()
+	if calls.Load() != 0 || !strings.Contains(string(data), `"subtype":"error"`) || strings.Contains(string(data), `"behavior":"allow"`) {
+		t.Fatalf("idle question acquired successor: %s, calls %d", data, calls.Load())
+	}
+	// An active intake still reaches the handler and returns a native answer.
+	conn.callback("active", wireFrame{Type: "control_request", RequestID: "active", Request: request})
+	data = nextReply()
+	if calls.Load() != 1 || !strings.Contains(string(data), `"behavior":"allow"`) || !strings.Contains(string(data), `"Old question":"Rust"`) {
+		t.Fatalf("active question rejected: %s, calls %d", data, calls.Load())
+	}
+	cancelSuccessor()
+	tools.end()
+	conn.endMessageCallbacks(successor)
+	// Connection-scoped startup/control callbacks remain usable while idle.
+	conn.callback("startup", wireFrame{Type: "control_request", RequestID: "startup"})
+	if data = nextReply(); !strings.Contains(string(data), `"startup":true`) || strings.Contains(string(data), `"subtype":"error"`) {
+		t.Fatalf("idle control callback rejected: %s", data)
 	}
 }

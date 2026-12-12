@@ -286,6 +286,10 @@ func (c *connection) deliver(id string, f wireFrame) {
 	}
 }
 
+// An idle callback may use connection-scoped controls, but cannot acquire a
+// later message's tools or input handlers after delayed dispatch.
+type idleCallbackKey struct{}
+
 // Capture the active message at frame intake, before callback goroutines can
 // be delayed until another turn. Startup callbacks retain connection scope.
 func (c *connection) beginMessageCallbacks(ctx context.Context) {
@@ -309,7 +313,7 @@ func (c *connection) callback(id string, f wireFrame) {
 	c.mu.Lock()
 	parent := c.callbackParent
 	if parent == nil {
-		parent = c.ctx
+		parent = context.WithValue(c.ctx, idleCallbackKey{}, true)
 	}
 	ctx, cancel := context.WithCancel(parent)
 	if _, ok := c.callbacks[id]; ok {

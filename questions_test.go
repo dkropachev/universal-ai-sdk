@@ -178,8 +178,8 @@ func TestNativeQuestionWireMappings(t *testing.T) {
 		t.Fatal(string(b))
 	}
 	for name, input := range map[string]string{
-		"prefilled":           `{"questions":[],"answers":{"q":"a"}}`,
-		"unknown":             `{"questions":[],"invented":true}`,
+		"prefilled":           strings.TrimSuffix(string(claude), "}") + `,"answers":{"Pick checks":"Unit"}}`,
+		"unknown":             strings.TrimSuffix(string(claude), "}") + `,"invented":true}`,
 		"duplicate text":      `{"questions":[{"header":"x","question":"q","multiSelect":false,"options":[{"label":"a","description":""},{"label":"b","description":""}]},{"header":"y","question":"q","multiSelect":false,"options":[{"label":"a","description":""},{"label":"b","description":""}]}]}`,
 		"comma":               strings.ReplaceAll(string(claude), `"Unit"`, `"Unit, integration"`),
 		"missing description": strings.ReplaceAll(string(claude), `"description":"Fast",`, ""),

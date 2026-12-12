@@ -160,7 +160,7 @@ func (e *toolEndpoint) current(parent context.Context) (context.Context, context
 	if parent.Err() != nil {
 		return nil, nil, nil, parent.Err()
 	}
-	if e.active == nil || e.active.Err() != nil {
+	if parent.Value(idleCallbackKey{}) == true || e.active == nil || e.active.Err() != nil {
 		return nil, nil, nil, errors.New("no active message")
 	}
 	ctx, cancel := context.WithCancel(e.active)
