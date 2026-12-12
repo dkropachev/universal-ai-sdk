@@ -46,27 +46,30 @@ func TestContentValidationAndRedactedErrors(t *testing.T) {
 		"empty": {}, "whitespace": {{Type: ContentText, Text: "  "}}, "unknown": {{Type: "private-unknown-type"}},
 		"conflicting":   {{Type: ContentText, Text: "x", Image: &ImageContent{MediaType: "image/png", Data: data}}},
 		"missing-image": {{Type: ContentImage}}, "wrong-image-pointer": {{Type: ContentImage, Resource: &ResourceContent{}}},
-		"invalid-mime":       {{Type: ContentImage, Image: &ImageContent{MediaType: "image/private-type", Data: data}}},
-		"mime-mismatch":      {{Type: ContentImage, Image: &ImageContent{MediaType: "image/jpeg", Data: data}}},
-		"corrupt-image":      {{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: []byte("private-invalid-base64-is-not-bytes")}}},
-		"oversized-pixels":   {{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: largePixels}}},
-		"oversized-data":     {{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: make([]byte, MaxContentBytes+1)}}},
-		"conflicting-source": {{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: data, Path: path}}},
-		"missing-file":       {{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Path: path + "missing"}}},
-		"directory":          {{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Path: filepath.Dir(path)}}},
-		"empty-data":         {{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: []byte{}}}},
-		"resource-uri":       {{Type: ContentResource, Resource: &ResourceContent{URI: "relative-private-uri", MediaType: "text/plain", Data: []byte("body")}}},
-		"resource-mime":      {{Type: ContentResource, Resource: &ResourceContent{URI: "urn:private-uri", MediaType: "application/private", Data: []byte("body")}}},
-		"resource-utf8":      {{Type: ContentResource, Resource: &ResourceContent{URI: "urn:private-uri", MediaType: "text/plain", Data: []byte{255}}}},
-		"resource-pdf":       {{Type: ContentResource, Resource: &ResourceContent{URI: "urn:private-uri", MediaType: "application/pdf", Data: []byte("private-not-pdf")}}},
-		"link-uri":           {{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "https://", Name: "private-name"}}},
-		"link-credentials":   {{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "https://private:secret@example.com/x", Name: "name"}}},
-		"link-name":          {{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "urn:private-uri", Name: ""}}},
-		"link-mime":          {{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "urn:private-uri", Name: "name", MediaType: "text/plain; charset=utf8"}}},
-		"text-utf8":          {{Type: ContentText, Text: string([]byte{255})}},
-		"text-size":          {{Type: ContentText, Text: strings.Repeat("x", MaxContentBytes+1)}},
-		"aggregate-size":     {{Type: ContentText, Text: strings.Repeat("x", MaxContentBytes)}, {Type: ContentText, Text: "x"}},
-		"block-count":        make([]ContentBlock, MaxContentBlocks+1),
+		"invalid-mime":          {{Type: ContentImage, Image: &ImageContent{MediaType: "image/private-type", Data: data}}},
+		"mime-mismatch":         {{Type: ContentImage, Image: &ImageContent{MediaType: "image/jpeg", Data: data}}},
+		"corrupt-image":         {{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: []byte("private-invalid-base64-is-not-bytes")}}},
+		"oversized-pixels":      {{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: largePixels}}},
+		"oversized-data":        {{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: make([]byte, MaxContentBytes+1)}}},
+		"conflicting-source":    {{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: data, Path: path}}},
+		"missing-file":          {{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Path: path + "missing"}}},
+		"directory":             {{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Path: filepath.Dir(path)}}},
+		"empty-data":            {{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: []byte{}}}},
+		"resource-uri":          {{Type: ContentResource, Resource: &ResourceContent{URI: "relative-private-uri", MediaType: "text/plain", Data: []byte("body")}}},
+		"resource-mime":         {{Type: ContentResource, Resource: &ResourceContent{URI: "urn:private-uri", MediaType: "application/private", Data: []byte("body")}}},
+		"resource-utf8":         {{Type: ContentResource, Resource: &ResourceContent{URI: "urn:private-uri", MediaType: "text/plain", Data: []byte{255}}}},
+		"resource-pdf":          {{Type: ContentResource, Resource: &ResourceContent{URI: "urn:private-uri", MediaType: "application/pdf", Data: []byte("private-not-pdf")}}},
+		"link-uri":              {{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "https://", Name: "private-name"}}},
+		"link-credentials":      {{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "https://private:secret@example.com/x", Name: "name"}}},
+		"link-name":             {{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "urn:private-uri", Name: ""}}},
+		"link-mime":             {{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "urn:private-uri", Name: "name", MediaType: "text/plain; charset=utf8"}}},
+		"link-token-text":       {{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "urn:private-uri", Name: "name", MediaType: "text"}}},
+		"link-token-attachment": {{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "urn:private-uri", Name: "name", MediaType: "attachment"}}},
+		"link-token-plain":      {{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "urn:private-uri", Name: "name", MediaType: "plain"}}},
+		"text-utf8":             {{Type: ContentText, Text: string([]byte{255})}},
+		"text-size":             {{Type: ContentText, Text: strings.Repeat("x", MaxContentBytes+1)}},
+		"aggregate-size":        {{Type: ContentText, Text: strings.Repeat("x", MaxContentBytes)}, {Type: ContentText, Text: "x"}},
+		"block-count":           make([]ContentBlock, MaxContentBlocks+1),
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := snapshotContent(context.Background(), "", blocks)
@@ -95,6 +98,11 @@ func TestContentValidationAndRedactedErrors(t *testing.T) {
 }
 
 func TestContentAcceptedMediaAndIndependentResourceCopies(t *testing.T) {
+	for _, media := range []string{"text/plain", "application/vnd.example+json", "application/x.custom"} {
+		if _, err := snapshotContent(context.Background(), "", []ContentBlock{{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "urn:link", Name: "link", MediaType: media}}}); err != nil {
+			t.Fatal("valid subtype rejected", media, err)
+		}
+	}
 	for _, media := range []string{"image/jpeg", "image/gif"} {
 		var data bytes.Buffer
 		var err error
@@ -132,6 +140,7 @@ func TestContentAcceptedMediaAndIndependentResourceCopies(t *testing.T) {
 }
 
 func TestContentSnapshotsAtAcceptanceAndBackendBoundaries(t *testing.T) {
+	ctx, cancelTest := contentTestContext(t)
 	data := testContentPNG(t)
 	original := bytes.Clone(data)
 	directory := t.TempDir()
@@ -167,19 +176,19 @@ func TestContentSnapshotsAtAcceptanceAndBackendBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer team.Close()
-	a, err := team.Start(context.Background(), "a")
+	contentTestCleanup(t, cancelTest, team.Close)
+	a, err := team.Start(ctx, "a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.Close()
-	first, err := a.Message(context.Background(), "first")
+	contentTestCleanup(t, cancelTest, a.Close)
+	first, err := a.Message(ctx, "first")
 	if err != nil {
 		t.Fatal(err)
 	}
-	<-started
+	contentTestReady(t, ctx, started)
 	blocks := []ContentBlock{{Type: ContentText, Text: "before"}, {Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: data}}, {Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Path: "screenshot.png"}}}
-	h, err := a.MessageContent(context.Background(), blocks...)
+	h, err := a.MessageContent(ctx, blocks...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,14 +199,14 @@ func TestContentSnapshotsAtAcceptanceAndBackendBoundaries(t *testing.T) {
 	if err := os.WriteFile(path, []byte("file changed after acceptance"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.Message(context.Background(), "full"); !errors.Is(err, ErrQueueFull) {
+	if _, err := a.Message(ctx, "full"); !errors.Is(err, ErrQueueFull) {
 		t.Fatal(err)
 	}
 	close(release)
-	if _, err := first.Wait(context.Background()); err != nil {
+	if _, err := first.Wait(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := h.Wait(context.Background()); err != nil || result.Text != "content-result" {
+	if result, err := h.Wait(ctx); err != nil || result.Text != "content-result" {
 		t.Fatal(result, err)
 	}
 	if got := team.Status().QueueStatus; got != (QueueStatus{}) {
@@ -209,6 +218,7 @@ func TestContentSnapshotsAtAcceptanceAndBackendBoundaries(t *testing.T) {
 }
 
 func TestContentCustomBackendOptInAndParallelAPI(t *testing.T) {
+	ctx, cancelTest := contentTestContext(t)
 	legacy := backendFunc(func(_ context.Context, r Request, _ func(Event)) (Response, error) {
 		return Response{Text: r.Prompt}, nil
 	})
@@ -216,13 +226,13 @@ func TestContentCustomBackendOptInAndParallelAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := team.RunContent(context.Background(), "a", ContentBlock{Type: ContentText, Text: "x"}); !errors.Is(err, ErrUnsupportedContent) {
+	contentTestCleanup(t, cancelTest, team.Close)
+	if _, err := contentTestRunContent(t, ctx, team, "a", ContentBlock{Type: ContentText, Text: "x"}); !errors.Is(err, ErrUnsupportedContent) {
 		t.Fatal("legacy backend silently dropped content", err)
 	}
 	if len(team.Ledger().Entries()) != 0 {
 		t.Fatal("rejection accounted")
 	}
-	team.Close()
 	backend := contentBackend{backendFunc: func(_ context.Context, r Request, _ func(Event)) (Response, error) {
 		return Response{Text: r.Content[0].Text}, nil
 	}}
@@ -230,12 +240,12 @@ func TestContentCustomBackendOptInAndParallelAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer team.Close()
-	results := team.ParallelContent(context.Background(), ContentTask{Agent: "a", Content: []ContentBlock{{Type: ContentText, Text: "one"}}}, ContentTask{Agent: "a"}, ContentTask{Agent: "a", Content: []ContentBlock{{Type: ContentText, Text: "two"}}})
+	contentTestCleanup(t, cancelTest, team.Close)
+	results := contentTestParallel(t, ctx, team, ContentTask{Agent: "a", Content: []ContentBlock{{Type: ContentText, Text: "one"}}}, ContentTask{Agent: "a"}, ContentTask{Agent: "a", Content: []ContentBlock{{Type: ContentText, Text: "two"}}})
 	if results[0].Err != nil || results[0].Result.Text != "one" || !errors.Is(results[1].Err, ErrInvalidContent) || results[2].Err != nil || results[2].Result.Text != "two" || len(team.Ledger().Entries()) != 2 {
 		t.Fatal(results)
 	}
-	if _, err := team.RunContent(context.Background(), "a"); !errors.Is(err, ErrInvalidContent) {
+	if _, err := contentTestRunContent(t, ctx, team, "a"); !errors.Is(err, ErrInvalidContent) {
 		t.Fatal(err)
 	}
 	// A validator's arbitrary payload must never become a public error.
@@ -244,13 +254,14 @@ func TestContentCustomBackendOptInAndParallelAPI(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer team2.Close()
-	if _, err := team2.RunContent(context.Background(), "a", ContentBlock{Type: ContentText, Text: "x"}); err != ErrUnsupportedContent {
+	contentTestCleanup(t, cancelTest, team2.Close)
+	if _, err := contentTestRunContent(t, ctx, team2, "a", ContentBlock{Type: ContentText, Text: "x"}); err != ErrUnsupportedContent {
 		t.Fatal("validator error leaked", err)
 	}
 }
 
 func TestContentQueuedCancelAndValidationDoNotCreateExtraRows(t *testing.T) {
+	ctx, cancelTest := contentTestContext(t)
 	started, release := make(chan struct{}), make(chan struct{})
 	var calls atomic.Int32
 	backend := contentBackend{backendFunc: func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
@@ -267,29 +278,35 @@ func TestContentQueuedCancelAndValidationDoNotCreateExtraRows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer team.Close()
-	a, err := team.Start(context.Background(), "a")
+	contentTestCleanup(t, cancelTest, team.Close)
+	a, err := team.Start(ctx, "a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.Close()
-	first, _ := a.Message(context.Background(), "first")
-	<-started
-	ctx, cancel := context.WithCancel(context.Background())
-	h, err := a.MessageContent(ctx, ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: testContentPNG(t)}})
+	contentTestCleanup(t, cancelTest, a.Close)
+	first, err := a.Message(ctx, "first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contentTestReady(t, ctx, started)
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	h, err := a.MessageContent(workCtx, ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: testContentPNG(t)}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cancel()
 	close(release)
-	first.Wait(context.Background())
-	if _, err := h.Wait(context.Background()); !errors.Is(err, context.Canceled) {
+	if _, err := first.Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Wait(ctx); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	if calls.Load() != 1 || len(team.Ledger().Entries()) != 2 || team.Status().QueueStatus != (QueueStatus{}) {
 		t.Fatal("queued cancellation ran or broke accounting")
 	}
-	if _, err := a.MessageContent(context.Background(), ContentBlock{Type: ContentImage}); !errors.Is(err, ErrInvalidContent) {
+	if _, err := a.MessageContent(ctx, ContentBlock{Type: ContentImage}); !errors.Is(err, ErrInvalidContent) {
 		t.Fatal(err)
 	}
 	if len(team.Ledger().Entries()) != 2 {
@@ -298,16 +315,17 @@ func TestContentQueuedCancelAndValidationDoNotCreateExtraRows(t *testing.T) {
 }
 
 func TestContentResourceReferencesNeverFetch(t *testing.T) {
+	ctx, cancelTest := contentTestContext(t)
 	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
 	defer server.Close()
-	r := fixtureRuntime(t, Antigravity)
-	team, err := New(Options{Backend: r, Agents: map[string]AgentConfig{"a": {Provider: Antigravity}}})
+	r, config := contentFixtureRuntime(t, Antigravity)
+	team, err := New(Options{Backend: r, Agents: map[string]AgentConfig{"a": config}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer team.Close()
-	_, err = team.RunContent(context.Background(), "a", ContentBlock{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: server.URL + "/resource", Name: "resource"}}, ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: server.URL + "/embedded", MediaType: "text/plain", Data: []byte("inline")}})
+	contentTestCleanup(t, cancelTest, team.Close)
+	_, err = contentTestRunContent(t, ctx, team, "a", ContentBlock{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: server.URL + "/resource", Name: "resource"}}, ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: server.URL + "/embedded", MediaType: "text/plain", Data: []byte("inline")}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,24 +335,32 @@ func TestContentResourceReferencesNeverFetch(t *testing.T) {
 }
 
 func TestNativeDirectContentInvalidBeforeUncertainWork(t *testing.T) {
+	ctx, cancelTest := contentTestContext(t)
 	r := fixtureRuntime(t, Codex)
 	team, err := New(Options{Backend: r, Agents: map[string]AgentConfig{"a": {Provider: Codex}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer team.Close()
-	a, err := team.Start(context.Background(), "a")
+	contentTestCleanup(t, cancelTest, team.Close)
+	a, err := team.Start(ctx, "a")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer a.Close()
+	contentTestCleanup(t, cancelTest, a.Close)
 	for _, request := range []Request{{AgentID: a.c.id, Prompt: "conflict", Content: []ContentBlock{{Type: ContentText, Text: "x"}}}, {AgentID: a.c.id, Content: []ContentBlock{{Type: ContentImage}}}} {
-		if _, err := r.Run(context.Background(), request, nil); !errors.Is(err, ErrInvalidContent) {
+		if _, err := r.Run(ctx, request, nil); !errors.Is(err, ErrInvalidContent) {
 			t.Fatal(err)
 		}
+		h, err := a.Message(ctx, "healthy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result, err := h.Wait(ctx); err != nil || result.Text != "healthy" {
+			t.Fatalf("original conversation lost after rejected input: result=%q err=%v", result.Text, err)
+		}
 	}
-	if _, err := team.Run(context.Background(), "a", "healthy"); err != nil {
-		t.Fatal(err)
+	if len(team.Status().Agents) != 1 || len(team.Ledger().Entries()) != 2 {
+		t.Fatal("followup used another conversation or accounting changed")
 	}
 	data, _ := json.Marshal(team.Ledger().Entries())
 	if strings.Contains(string(data), "conflict") {

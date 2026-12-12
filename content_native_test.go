@@ -106,15 +106,16 @@ func readContentCaptures(t *testing.T, path string) []contentCapture {
 func TestNativeOrderedContentAndRedaction(t *testing.T) {
 	for _, provider := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(provider), func(t *testing.T) {
+			ctx, cancelTest := contentTestContext(t)
 			capturePath := filepath.Join(t.TempDir(), "capture")
-			runtime := fixtureRuntime(t, provider, "FIXTURE_CONTENT_CAPTURE="+capturePath)
+			runtime, config := contentFixtureRuntime(t, provider, "FIXTURE_CONTENT_CAPTURE="+capturePath)
 			var mu sync.Mutex
 			var events []Event
-			team, err := New(Options{Backend: runtime, Agents: map[string]AgentConfig{"a": {Provider: provider}}, OnEvent: func(e Event) { mu.Lock(); events = append(events, e); mu.Unlock() }})
+			team, err := New(Options{Backend: runtime, Agents: map[string]AgentConfig{"a": config}, OnEvent: func(e Event) { mu.Lock(); events = append(events, e); mu.Unlock() }})
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer team.Close()
+			contentTestCleanup(t, cancelTest, team.Close)
 			data := testContentPNG(t)
 			imagePath := filepath.Join(t.TempDir(), "sensitive-attachment-path.png")
 			if err := os.WriteFile(imagePath, data, 0600); err != nil {
@@ -127,7 +128,7 @@ func TestNativeOrderedContentAndRedaction(t *testing.T) {
 			if provider == Antigravity {
 				blocks = append(blocks, ContentBlock{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "https://example.invalid/private-resource", Name: "private-resource-name", MediaType: "text/plain"}})
 			}
-			result, err := team.RunContent(context.Background(), "a", blocks...)
+			result, err := contentTestRunContent(t, ctx, team, "a", blocks...)
 			if err != nil || result.Text != "content-fixture" {
 				t.Fatalf("content result=%q err=%v", result.Text, err)
 			}
@@ -192,10 +193,10 @@ func TestNativeOrderedContentAndRedaction(t *testing.T) {
 					t.Fatal("attachment leaked into diagnostics/accounting")
 				}
 			}
-			if _, err := team.RunContent(context.Background(), "a", ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: data}}); err != nil {
+			if _, err := contentTestRunContent(t, ctx, team, "a", ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: data}}); err != nil {
 				t.Fatal("attachment-only", err)
 			}
-			if _, err := team.Run(context.Background(), "a", "legacy"); err != nil {
+			if _, err := contentTestRun(t, ctx, team, "a", "legacy"); err != nil {
 				t.Fatal(err)
 			}
 		})
@@ -218,19 +219,20 @@ func TestNativeContentRejectionPreservesConversation(t *testing.T) {
 		{"acp-embedded-false", Antigravity, "FIXTURE_NO_CONTENT_RESOURCE=1", resource},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			ctx, cancelTest := contentTestContext(t)
 			path := filepath.Join(t.TempDir(), "capture")
-			r := fixtureRuntime(t, test.p, test.env, "FIXTURE_CONTENT_CAPTURE="+path)
-			team, err := New(Options{Backend: r, Agents: map[string]AgentConfig{"a": {Provider: test.p}}})
+			r, config := contentFixtureRuntime(t, test.p, test.env, "FIXTURE_CONTENT_CAPTURE="+path)
+			team, err := New(Options{Backend: r, Agents: map[string]AgentConfig{"a": config}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer team.Close()
-			a, err := team.Start(context.Background(), "a")
+			contentTestCleanup(t, cancelTest, team.Close)
+			a, err := team.Start(ctx, "a")
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer a.Close()
-			if h, err := a.MessageContent(context.Background(), test.block); h != nil || !errors.Is(err, ErrUnsupportedContent) {
+			contentTestCleanup(t, cancelTest, a.Close)
+			if h, err := a.MessageContent(ctx, test.block); h != nil || !errors.Is(err, ErrUnsupportedContent) {
 				t.Fatal("unsupported input accepted", h, err)
 			}
 			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
@@ -240,14 +242,14 @@ func TestNativeContentRejectionPreservesConversation(t *testing.T) {
 				t.Fatal("rejected task accounted")
 			}
 			// Direct backend callers must get the same rejection without poisoning.
-			if _, err := r.Run(context.Background(), Request{AgentID: a.c.id, Content: []ContentBlock{test.block}}, nil); !errors.Is(err, ErrUnsupportedContent) {
+			if _, err := r.Run(ctx, Request{AgentID: a.c.id, Content: []ContentBlock{test.block}}, nil); !errors.Is(err, ErrUnsupportedContent) {
 				t.Fatal(err)
 			}
-			h, err := a.Message(context.Background(), "healthy-followup")
+			h, err := a.Message(ctx, "healthy-followup")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if result, err := h.Wait(context.Background()); err != nil || result.Text != "healthy-followup" {
+			if result, err := h.Wait(ctx); err != nil || result.Text != "healthy-followup" {
 				t.Fatal("healthy followup failed", err)
 			}
 			if len(readContentCaptures(t, path)) != 1 || len(team.Ledger().Entries()) != 1 {
@@ -260,21 +262,22 @@ func TestNativeContentRejectionPreservesConversation(t *testing.T) {
 func TestNativeContentCancelCleansSnapshotsWithoutReplay(t *testing.T) {
 	for _, provider := range []Provider{Codex, Claude, Antigravity} {
 		t.Run(string(provider), func(t *testing.T) {
+			ctx, cancelTest := contentTestContext(t)
 			path := filepath.Join(t.TempDir(), "capture")
-			r := fixtureRuntime(t, provider, "FIXTURE_CONTENT_CAPTURE="+path)
-			team, err := New(Options{Backend: r, Agents: map[string]AgentConfig{"a": {Provider: provider}}})
+			r, config := contentFixtureRuntime(t, provider, "FIXTURE_CONTENT_CAPTURE="+path)
+			team, err := New(Options{Backend: r, Agents: map[string]AgentConfig{"a": config}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer team.Close()
-			a, err := team.Start(context.Background(), "a")
+			contentTestCleanup(t, cancelTest, team.Close)
+			a, err := team.Start(ctx, "a")
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer a.Close()
-			ctx, cancel := context.WithCancel(context.Background())
+			contentTestCleanup(t, cancelTest, a.Close)
+			workCtx, cancel := context.WithCancel(ctx)
 			defer cancel()
-			h, err := a.MessageContent(ctx, ContentBlock{Type: ContentText, Text: "hang"}, ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: testContentPNG(t)}})
+			h, err := a.MessageContent(workCtx, ContentBlock{Type: ContentText, Text: "hang"}, ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: testContentPNG(t)}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -290,7 +293,7 @@ func TestNativeContentCancelCleansSnapshotsWithoutReplay(t *testing.T) {
 				time.Sleep(time.Millisecond)
 			}
 			cancel()
-			if _, err := h.Wait(context.Background()); !errors.Is(err, context.Canceled) {
+			if _, err := h.Wait(ctx); !errors.Is(err, context.Canceled) {
 				t.Fatal(err)
 			}
 			for name := range readContentCaptures(t, path)[0].Files {
@@ -298,11 +301,11 @@ func TestNativeContentCancelCleansSnapshotsWithoutReplay(t *testing.T) {
 					t.Fatal("cancel left image file", err)
 				}
 			}
-			next, err := a.Message(context.Background(), "later")
+			next, err := a.Message(ctx, "later")
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := next.Wait(context.Background()); err == nil {
+			if _, err := next.Wait(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) {
 				t.Fatal("uncertain conversation replayed")
 			}
 			if len(readContentCaptures(t, path)) != 1 || len(team.Ledger().Entries()) != 2 {
@@ -315,6 +318,7 @@ func TestNativeContentCancelCleansSnapshotsWithoutReplay(t *testing.T) {
 func TestNativeContentStructuredAndStreaming(t *testing.T) {
 	for _, provider := range []Provider{Codex, Claude} {
 		t.Run(string(provider), func(t *testing.T) {
+			ctx, cancelTest := contentTestContext(t)
 			r := fixtureRuntime(t, provider, "FIXTURE_EXPECT_PARTIAL=1")
 			var mu sync.Mutex
 			outputs := 0
@@ -328,8 +332,8 @@ func TestNativeContentStructuredAndStreaming(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer team.Close()
-			result, err := team.RunContent(context.Background(), "a", ContentBlock{Type: ContentText, Text: "structured"}, ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: testContentPNG(t)}})
+			contentTestCleanup(t, cancelTest, team.Close)
+			result, err := contentTestRunContent(t, ctx, team, "a", ContentBlock{Type: ContentText, Text: "structured"}, ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: testContentPNG(t)}})
 			if err != nil {
 				t.Fatal(err)
 			}

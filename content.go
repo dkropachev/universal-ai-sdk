@@ -190,7 +190,8 @@ func snapshotContent(ctx context.Context, directory string, blocks []ContentBloc
 			}
 			if v.MediaType != "" {
 				media, params, err := mime.ParseMediaType(v.MediaType)
-				if err != nil || len(params) != 0 || media != v.MediaType {
+				kind, subtype, hasSubtype := strings.Cut(media, "/")
+				if err != nil || !hasSubtype || kind == "" || subtype == "" || len(params) != 0 || media != v.MediaType {
 					return bad()
 				}
 			}

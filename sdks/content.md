@@ -2,6 +2,8 @@
 
 `Agent.MessageContent(ctx, blocks...)` returns the same task handle as string `Message`. `Orchestrator.RunContent` waits on its named wrapper conversation. `ParallelContent(ctx, ContentTask{Agent: name, Content: blocks}, ...)` submits in input order and returns outcomes in input order. String methods and the two-field `Task` are unchanged. Direct backend requests can use `Request.Content`, mutually exclusive with `Request.Prompt`.
 
+Use keyed `Request` literals, such as `Request{AgentID: id, Prompt: text}`, so added optional fields do not require changing positional literals. `Task` retains its original positional shape; `Request` now includes `Content`.
+
 Each `ContentBlock.Type` selects exactly one payload:
 
 | Type | Payload | Meaning |
@@ -38,7 +40,7 @@ Codex's pinned input schema has no generic resource variant. Its `mention` targe
 
 Claude's exact matching Agent SDK 0.3.337 declares ordered user content, but imports its API types from an unpinned `>=0.93.0` peer. The reviewed user-input source shapes instead come from schemas embedded in the checksum-matched CLI 2.1.337 binary and the matching wrapper's serialization path. They include base64/URL/file images and text/PDF/inline-block/URL/file documents; the adapter exposes the bounded subset above. Tool-output `ReadOutput` image/PDF types are separate evidence and are not treated as a user-input contract. See [the pinned input contract](../contracts/claude/2.1.337/input-content-contract.json).
 
-Antigravity's captured pinned initialize response advertises image and embedded-context support. The adapter retains the actual response for each initialized process. Missing/false flags reject the corresponding content before sending `session/prompt`. See [the pinned response](../contracts/antigravity/1.5.28/initialize.response.json) and [ACP content definitions](https://agentclientprotocol.com/protocol/v1/content).
+Antigravity's captured pinned initialize response advertises image and embedded-context support. The adapter retains the actual response for each initialized process. Missing/false flags reject the corresponding content before sending `session/prompt`. See [the pinned response](../contracts/antigravity/1.5.28/initialize.response.json) and [ACP content definitions](https://agentclientprotocol.com/protocol/v1/content). These block shapes follow the current ACP v1 standard; the captured 1.5.28 initialization advertises transport capabilities but does not independently establish acceptance of every source by that exact binary/model.
 
 Custom backends receive disposable content copies in both `ValidateContent(Request)` and `Run`. Validation must be concurrency-safe and must not submit model work. A backend without that interface rejects content rather than silently ignoring it. Arbitrary validator errors are collapsed to `ErrUnsupportedContent` so payloads cannot leak. A wrapper that handles content must forward validation and any needed `BackendStarter`/`BackendCloser` interfaces. Custom backends remain responsible for their own transport and event/error redaction.
 
