@@ -329,6 +329,14 @@ Native isolation requires an optional backend contract with verified capability,
 
 ### Borrow agents through collaboration channels
 
+Collaboration operation handlers currently support trusted custom `Backend`
+implementations that call prepared handlers directly with their SDK `Run` context.
+The bundled `SDKRuntime` adapters do not verify the exact originating SDK work of
+external native HTTP MCP calls. Their collaboration operations return
+`ErrCollaborationOrigin` (matching `ErrUnsupportedFeature`) before host code runs,
+including during an active parent turn. Ordinary native Go tools remain usable.
+The examples below require a trusted custom `backend`.
+
 `NewCollaboration(ctx, options)` supplies a shared bounded lifecycle for host code
 that assigns work to caller-started agents. Prepare collaboration tools before
 starting each agent, then bind and attach an idle instance under a stable alias with `handle.Attach("builder", builder)`, then send `agents.Work` values on
@@ -468,7 +476,8 @@ agents after use.
 
 ### Prepare and bind collaboration tools
 
-Both construction orders use the same operation validation and authority checks.
+Both construction orders use the same operation validation and authority checks
+through the supported custom-backend path.
 The agent-first example above installs `bridge.Tool()` before startup, creates a
 collaboration, then calls `bridge.Bind(handle, alias, agent)` and `handle.Attach`.
 The bridge advertises one tool named `collaboration` with a fixed envelope:
@@ -511,13 +520,26 @@ It never adds native tools to an unprepared running agent.
 `CollaborationInvocation` supplies infrastructure-owned collaboration, work,
 participant, instance and task identity, plus membership and grant revisions.
 Public message correlation, model arguments and caller context keys cannot
-supply sender authority. Each call checks the exact active instance/task, current
-membership and current host grants. Detached or replaced membership cannot reuse
-an earlier execution context. Operations run outside SDK locks and should return
-receipts promptly, honor cancellation and leave routing/work-status decisions to
-host policy. There is no public peer-send API or public pattern composition here.
+supply sender authority. Supported direct custom-backend calls check the exact
+active instance/task, current membership and current host grants. Detached or
+replaced membership cannot reuse an earlier execution context. Operations run
+outside SDK locks and should return receipts promptly, honor cancellation and
+leave routing/work-status decisions to host policy. There is no public peer-send API or public pattern composition here.
 Custom backends invoke the prepared `Request.Agent.Tools` handlers with their
 `Run` context; reconstructing an unrelated context cannot supply SDK authority.
+A custom backend must preserve this trust boundary rather than hand its `Run`
+context to native/background callers with unverified origin.
+
+External HTTP calls have explicitly unknown originating work in these adapters.
+They never inherit the active parent's collaboration execution stamp. A bearer
+endpoint token proves endpoint access, not main/child identity or original work.
+Even native thread/session identity or an asserted `_meta` field cannot supply
+that proof. Current Codex, Claude and Antigravity adapters therefore reject all
+HTTP collaboration-operation calls with the safe provenance error; attachment
+checks preparation but does not promise native origin support. This limitation
+concerns privileged collaboration dispatch, not native MCP or background-task
+capability. No operation is attributed to later work or a replacement membership
+by guessing from when its HTTP request arrives.
 
 Installing the catalog initially approves its operations. Host code can call
 `handle.SetToolGrants(alias, "report")` to restrict or restore a subset of those

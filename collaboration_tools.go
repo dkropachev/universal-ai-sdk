@@ -16,6 +16,23 @@ import (
 // It also matches ErrOwnershipConflict. It never changes the installed toolset.
 var ErrCollaborationTools = typed(ErrOwnershipConflict, "collaboration tools are not authorized for this instance and membership")
 
+// ErrCollaborationOrigin matches ErrUnsupportedFeature. External native HTTP
+// calls cannot establish their exact originating SDK work through the bundled
+// adapters, so collaboration operations reject them before invoking host code.
+// Endpoint authentication, active-turn timing and submitted metadata are not
+// proof of originating work. Ordinary Go tools retain their existing contract.
+var ErrCollaborationOrigin = typed(ErrUnsupportedFeature, "collaboration operation requires verified originating SDK work; external native tool provenance is unavailable")
+
+// This boundary is set only by the HTTP transport, never by model arguments.
+// Keep the explicit unknown origin separate from ordinary Go callback context.
+type collaborationExternalOriginKey struct{}
+
+func externalToolContext(ctx context.Context) context.Context {
+	// Do not give a native main/child/unknown caller the current parent's stamp.
+	ctx = context.WithValue(ctx, collaborationExecutionKey{}, collaborationExecution{})
+	return context.WithValue(ctx, collaborationExternalOriginKey{}, true)
+}
+
 // CollaborationOperation defines a host-approved operation before Agent startup.
 // Name uses the same syntax as Tool.Name. InputSchema must describe an object.
 // Execute must honor cancellation and return promptly, without waiting for another
@@ -82,6 +99,8 @@ type collaborationExecution struct {
 // Install Tool before startup, then Bind to a collaboration and the exact started
 // Agent before Attach. Binding and grants change authority, never tool schemas.
 // A bridge may prepare multiple instances; each instance has independent binding.
+// Operations require a trusted custom Backend calling with its Run context;
+// external native HTTP calls return ErrCollaborationOrigin in bundled adapters.
 type CollaborationBridge struct{ catalog *collaborationCatalog }
 
 // NewCollaborationBridge snapshots 1–64 operations. A call has the strict envelope
@@ -143,6 +162,8 @@ func (b *CollaborationBridge) Bind(h *Collaboration, participant string, agent *
 // stable alias. Install them before Start, then Attach the resulting instance.
 // Installing these definitions grants their operations initially; SetToolGrants
 // can explicitly restrict or restore that subset without changing definitions.
+// Operations require a trusted custom Backend calling with its Run context;
+// bundled native HTTP calls return ErrCollaborationOrigin.
 func (h *Collaboration) Tools(participant string, operations ...CollaborationOperation) ([]Tool, error) {
 	if h == nil {
 		return nil, ErrCollaborationTools
@@ -303,6 +324,9 @@ func (h *Collaboration) SetToolGrants(participant string, operations ...string) 
 func (b *CollaborationToolBinding) execute(ctx context.Context, input json.RawMessage) (any, error) {
 	if b == nil || b.controller == nil || ctx == nil {
 		return nil, ErrCollaborationTools
+	}
+	if ctx.Value(collaborationExternalOriginKey{}) == true {
+		return nil, ErrCollaborationOrigin
 	}
 	stamp, ok := ctx.Value(collaborationExecutionKey{}).(collaborationExecution)
 	if !ok || stamp.controller != b.controller || stamp.membership == nil {

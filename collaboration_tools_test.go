@@ -183,8 +183,14 @@ func TestCollaborationToolsConstructionOrdersAndImmutableCatalog(t *testing.T) {
 				arg = json.RawMessage(`{"operation":"report","input":{"text":"hello"}}`)
 			}
 			reply := toolRPC(t, endpoint, "tools/call", map[string]any{"name": tools[0].Name, "arguments": arg})
-			if strings.Contains(string(reply), `"isError":true`) {
-				t.Fatal(string(reply))
+			if !strings.Contains(string(reply), `"isError":true`) || !strings.Contains(string(reply), "external native tool provenance is unavailable") {
+				t.Fatal("HTTP call inherited trusted backend authority", string(reply))
+			}
+			if _, err := s.request.Agent.Tools[0].Execute(externalToolContext(s.ctx), arg); !errors.Is(err, ErrCollaborationOrigin) || !errors.Is(err, ErrUnsupportedFeature) {
+				t.Fatal("untyped unknown-origin failure", err)
+			}
+			if _, err := s.request.Agent.Tools[0].Execute(s.ctx, arg); err != nil {
+				t.Fatal("trusted custom backend call", err)
 			}
 			inv := collabReceive(t, calls)
 			if inv.AgentID != a.Status().AgentID || inv.CollaborationID != h.ID() || inv.Participant != "p" || inv.WorkID != "first" || inv.TaskID != s.request.TaskID || inv.MembershipRevision == 0 || inv.GrantRevision == 0 {
@@ -531,19 +537,43 @@ func TestCollaborationToolReadinessAndTemplateFailures(t *testing.T) {
 	if err := bridge.Bind(h, "p", prepared); !errors.Is(err, ErrClosed) {
 		t.Fatal(err)
 	}
-	for _, mutate := range []func(*Tool){func(tool *Tool) { tool.Name = "different" }, func(tool *Tool) { tool.Description = "different" }, func(tool *Tool) { tool.InputSchema["additionalProperties"] = true }} {
-		tool := bridge.Tool()
-		mutate(&tool)
-		team, err := New(Options{Backend: backend, Agents: map[string]AgentConfig{"same": {Provider: Codex, Tools: []Tool{tool}}}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := team.Start(context.Background(), "same"); !errors.Is(err, ErrCollaborationTools) {
-			t.Fatal("altered definition started", err)
-		}
-		if err := team.Close(); err != nil {
-			t.Fatal(err)
-		}
+	for _, test := range []struct {
+		name   string
+		mutate func(*Tool)
+	}{
+		{"name", func(tool *Tool) { tool.Name = "different" }},
+		{"description", func(tool *Tool) { tool.Description = "different" }},
+		{"schema", func(tool *Tool) { tool.InputSchema["additionalProperties"] = true }},
+	} {
+		t.Run("altered_"+test.name, func(t *testing.T) {
+			tool := bridge.Tool()
+			test.mutate(&tool)
+			team, err := New(Options{Backend: backend, Agents: map[string]AgentConfig{"same": {Provider: Codex, Tools: []Tool{tool}}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			var started *Agent
+			// Register before Start: a regression can unexpectedly create an owner.
+			t.Cleanup(func() {
+				cancel()
+				done := make(chan error, 1)
+				go func() { done <- team.Close() }()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Error(err)
+					}
+				case <-time.After(3 * time.Second):
+					t.Error("altered-template cleanup timed out")
+				}
+				runtime.KeepAlive(started)
+			})
+			started, err = team.Start(ctx, "same")
+			if !errors.Is(err, ErrCollaborationTools) {
+				t.Fatal("altered definition started", err)
+			}
+		})
 	}
 	op := testOperation(func(context.Context, CollaborationInvocation, json.RawMessage) (any, error) { return nil, nil })
 	if _, err := NewCollaborationBridge(); err == nil {
