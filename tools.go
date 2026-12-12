@@ -128,6 +128,7 @@ type toolEndpoint struct {
 	active     context.Context
 	cancel     context.CancelFunc
 	emit       func(Event)
+	native     *nativeRouter
 }
 
 func openTools(config AgentConfig) (*toolEndpoint, error) {
@@ -275,12 +276,13 @@ func (e *toolEndpoint) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var call struct {
 			Name      string          `json:"name"`
 			Arguments json.RawMessage `json:"arguments"`
+			Meta      json.RawMessage `json:"_meta"`
 		}
 		if json.Unmarshal(req.Params, &call) != nil || call.Name == "" {
 			rpcErr = &rpcError{Code: -32602, Message: "invalid tool call"}
 			break
 		}
-		ctx, cancel, emit, err := e.current(r.Context())
+		ctx, cancel, emit, err := e.externalCurrent(r.Context(), call.Name, call.Meta)
 		if err == nil {
 			ctx = externalToolContext(ctx)
 		}

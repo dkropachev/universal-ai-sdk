@@ -1,0 +1,63 @@
+{
+  "version": "0.172.0",
+  "releaseCommit": "3d86e43b075adeba2193ec5c22ac92f55afd82e6",
+  "officialSource": "https://github.com/openai/codex/tree/3d86e43b075adeba2193ec5c22ac92f55afd82e6",
+  "schemaSource": "app-server generate-json-schema from checksum-pinned official release",
+  "methods": {
+    "thread/started": {
+      "schema": "ThreadStartedNotification.json",
+      "sha256": "fd2cdc17f0bce4cc3be52c1aacff63dafcf4ad4c7e900b2405e1b122794af1f7"
+    },
+    "thread/status/changed": {
+      "schema": "ThreadStatusChangedNotification.json",
+      "sha256": "26f3c60c1b73f7fa2d31c74429cdc36f8746c76c33e3d314b3fb61d3661f05f6"
+    },
+    "thread/tokenUsage/updated": {
+      "schema": "ThreadTokenUsageUpdatedNotification.json",
+      "sha256": "aba4f6c7e4a19b2b842c08ee793b57000c07dafd57b922ad0d8e7c76609108c2"
+    },
+    "thread/closed": {
+      "schema": "ThreadClosedNotification.json",
+      "sha256": "d504cceb70e3397ad684924b08d3bff328a927be02ef4e3d482a18e27bab73de"
+    },
+    "turn/started": {
+      "schema": "TurnStartedNotification.json",
+      "sha256": "8880cfd9f1dee76f476d2b3d866392f5c4dcc38c2d10cebbad2a8113154e8106"
+    },
+    "turn/completed": {
+      "schema": "TurnCompletedNotification.json",
+      "sha256": "2396e8b74110357fc1186f4d8299e0104ecc88cd9819f47dd3fd094ee5b25f2e"
+    },
+    "item/started": {
+      "schema": "ItemStartedNotification.json",
+      "sha256": "9b10a841b41b8026e594cf982e1562b5909016e0bde8ff6495d220f4e9841a6b"
+    },
+    "item/completed": {
+      "schema": "ItemCompletedNotification.json",
+      "sha256": "014920e27bd4b0d96bb63b1341251fd90b8f1708d865b3894fe3dfd6f0a83385"
+    }
+  },
+  "sourceSha256": {
+    "lib.rs": "b2e13ff8723a112318156348d7ad17a64347809ef326eb6e9aa3167cbdc053b5",
+    "thread_lifecycle.rs": "20af46cec30640ab7221c75bcf6d279dec48d29e3536e3d67259fd0fb5532cfb",
+    "completion.rs": "e6ea2f743596e78b54265d8c7ef39dfe271d38a039137100464a682c5bdd5d10",
+    "mcp_tool_call.rs": "db59b92566d84653e98948646fdeb37efe42f5e95dbc4c36ca9d29a3b9f4b088"
+  },
+  "lifetime": "lib.rs thread-created listener and thread_lifecycle.rs event routing continue outside parent turns; lag skips resynchronization",
+  "childIdentity": [
+    "collabAgentToolCall spawnAgent senderThreadId/receiverThreadIds",
+    "subAgentActivity agentThreadId from known initiating tree",
+    "thread.parentThreadId when observed"
+  ],
+  "states": "agentsStates and subAgentActivity describe observed activity; child turn/completed settles that run; completed spawn tool call does not settle child",
+  "toolMeta": "mcp_tool_call.rs sets _meta.threadId/sessionId; match known child plus session for identity annotation only; not exact SDK work authority",
+  "usage": "cumulative per-thread counters; unknown child-tree coverage/pricing; observation only",
+  "exhaustive": false,
+  "excluded": [
+    "agentPath",
+    "native thread/session/turn IDs",
+    "prompts",
+    "names",
+    "raw errors"
+  ]
+}

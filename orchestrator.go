@@ -83,6 +83,7 @@ type controller struct {
 	membership         *collaborationLease
 	collaborationTools *collaborationToolState
 	retiring           sync.WaitGroup
+	children           controllerChildren
 }
 
 func New(options Options) (*Orchestrator, error) {
@@ -247,6 +248,9 @@ func (o *Orchestrator) start(ctx context.Context, name string) (*controller, err
 	err = c.prepareCollaborationTools()
 	if b, ok := o.backend.(BackendStarter); ok && err == nil {
 		err = b.Start(initCtx, Request{AgentID: c.id, Agent: copyConfig(c.config)})
+	}
+	if err == nil {
+		err = c.beginChildObservation()
 	}
 	if err == nil {
 		err = initCtx.Err()
@@ -449,6 +453,7 @@ func (c *controller) release() {
 	// publishing cancellation/accounting. No retirement can start after the loop
 	// observes an empty queue under c.mu.
 	c.retiring.Wait()
+	c.endChildObservation()
 	if b, ok := c.team.backend.(BackendCloser); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		c.closeErr = b.CloseAgent(ctx, c.id)

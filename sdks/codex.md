@@ -34,3 +34,5 @@ A question with no options accepts `Text` and can fall back to `OnInput` when it
 Private `CODEX_HOME` retains native credentials; app-server itself performs refresh. Login checks `account/read` with native refresh enabled before work, and `LoginHeadless` delegates `codex login --device-auth`. Explicit API billing uses environment-provided `CODEX_API_KEY`/`OPENAI_API_KEY` through native account login in separate API state. Subscription/API conflicts fail. The app-server has no auto-upgrade operation in this execution path; binaries remain pinned. See [official authentication guidance](https://learn.chatgpt.com/docs/auth).
 
 Subscription support is for users running their own workflow binaries with their own accounts. App-server authentication is not permitted for commercial or hosted services; those need the applicable supported authentication arrangement. Consult [the current auth endpoint conditions](https://learn.chatgpt.com/docs/app-server#auth-endpoints).
+
+See [native child observation](native-children.md) for cross-turn lifecycle support, unknown attribution, accounting ownership, and native concurrency/spending limits.

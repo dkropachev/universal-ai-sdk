@@ -108,6 +108,8 @@ Go MCP `tool.call` and `tool.result` events include JSON `Data` with a host-gene
 
 Common `Instructions` append developer guidance in Codex, select the coding preset plus appended instructions in Claude, and use Antigravity's advertised ACP prompt-append extension. Native loops, compaction, built-in tools and native subagents remain in their harness. Load skills through provider filesystem/plugin mechanisms. Cross-provider handoffs pass explicit text/results. A crash or uncertain interruption fails the conversation; start a new agent explicitly. Work is never replayed automatically.
 
+`Agent.NativeChildren()` and `native.child` events observe supported native child activity across parent-turn boundaries, with host IDs, explicit unknown attribution, and retained recovery snapshots. Child counters do not add ledger charges. Native concurrency and spending coverage vary; see [native child observation](sdks/native-children.md).
+
 ## Streaming output and native progress
 
 Set `AgentConfig.StreamOutput: true` to receive native content through `Options.OnEvent`. The default emits no model content. Treat these opt-in events as an explicit content surface: model-authored text can repeat prompt secrets or tool results. Apply your own storage and display policy.

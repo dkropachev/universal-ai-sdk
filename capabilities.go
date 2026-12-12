@@ -41,6 +41,7 @@ const (
 	FeatureFork               Feature = "fork"
 	FeatureResume             Feature = "resume"
 	FeatureWorkspaceIsolation Feature = "workspace_isolation"
+	FeatureNativeChildren     Feature = "native_children"
 )
 
 // Capability separates adapter support from observed runtime availability.
@@ -94,9 +95,11 @@ func ReviewedCapabilities(p Provider) (CapabilitySnapshot, error) {
 		return CapabilitySnapshot{}, &Error{Kind: ErrUnsupportedFeature, Operation: "capabilities"}
 	}
 	s := CapabilitySnapshot{Provider: p, Version: b.Version, Protocol: b.Protocol, BindingFeatures: append([]string(nil), b.Capabilities...), State: "reviewed"}
-	for _, f := range []Feature{FeatureImages, FeatureResources, FeatureResourceLinks, FeatureStructuredOutput, FeatureStreaming, FeatureHTTPTools, FeatureInstructions, FeatureQuestions, FeatureModelSelection, FeatureInterrupt, FeatureFork, FeatureResume, FeatureWorkspaceIsolation} {
+	for _, f := range []Feature{FeatureImages, FeatureResources, FeatureResourceLinks, FeatureStructuredOutput, FeatureStreaming, FeatureHTTPTools, FeatureInstructions, FeatureQuestions, FeatureModelSelection, FeatureInterrupt, FeatureFork, FeatureResume, FeatureWorkspaceIsolation, FeatureNativeChildren} {
 		supported := true
 		switch f {
+		case FeatureNativeChildren:
+			supported = p != Antigravity
 		case FeatureResources:
 			supported = p != Codex
 		case FeatureResourceLinks:
