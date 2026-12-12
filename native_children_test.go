@@ -122,7 +122,8 @@ func TestNativeChildrenBetweenTurns(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			release := filepath.Join(t.TempDir(), "release")
-			backend := fixtureRuntime(t, p, "FIXTURE_CHILD_RELEASE="+release)
+			toolRelease := release + "-tool"
+			backend := fixtureRuntime(t, p, "FIXTURE_CHILD_RELEASE="+release, "FIXTURE_CHILD_TOOL_RELEASE="+toolRelease)
 			events := make(chan Event, 64)
 			tools := make(chan NativeToolExecution, 2)
 			team, err := New(Options{Backend: backend, Concurrency: 1, Prices: testPrices(), OnEvent: func(e Event) {
@@ -144,13 +145,12 @@ func TestNativeChildrenBetweenTurns(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			a, err := team.Start(ctx, "a")
+			var a *Agent
+			defer func() { closeChildTeam(t, team, cancel); goruntime.KeepAlive(a) }()
+			a, err = team.Start(ctx, "a")
 			if err != nil {
-				team.Close()
 				t.Fatal(err)
 			}
-			defer goruntime.KeepAlive(a)
-			defer func() { cancel(); a.Close(); team.Close() }()
 			first, err := a.Message(ctx, "native-children")
 			if err != nil {
 				t.Fatal(err)
@@ -165,6 +165,16 @@ func TestNativeChildrenBetweenTurns(t *testing.T) {
 			child := receiveChild(t, ctx, events, func(c NativeChild) bool { return c.Usage.TotalTokens != nil && *c.Usage.TotalTokens == 3 })
 			if child.TaskID != result.TaskID || !child.OriginKnown || !child.AncestryKnown || child.Terminal || child.RunID == "" {
 				t.Fatalf("child: %+v parent: %+v", child, result)
+			}
+			// Stdio observation and HTTP execution have independent scheduling.
+			// Release the call only after the child/session has been observed.
+			select {
+			case <-tools:
+				t.Fatal("tool ran before its observation barrier was released")
+			default:
+			}
+			if err := os.WriteFile(toolRelease, nil, 0600); err != nil {
+				t.Fatal(err)
 			}
 			select {
 			case info := <-tools:
@@ -218,8 +228,15 @@ func TestNativeChildrenBetweenTurns(t *testing.T) {
 				}
 			}
 			cancel()
-			if err := a.Close(); err != nil {
-				t.Fatal(err)
+			closed := make(chan error, 1)
+			go func() { closed <- a.Close() }()
+			select {
+			case err := <-closed:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(6 * time.Second):
+				t.Fatal("agent close timed out")
 			}
 			snapshot, err = a.NativeChildren()
 			if err != nil || !snapshot.ObservationLost || snapshot.Children[0].State != NativeChildCompleted {
@@ -289,6 +306,10 @@ func TestNativeChildClaudePartialAndRunOrdering(t *testing.T) {
 func TestNativeChildCodexAncestryAndFollowup(t *testing.T) {
 	r := parserRouter(Codex)
 	r.origins["private-turn"] = nativeOrigin{task: "host-task"}
+	meta := json.RawMessage(`{"threadId":"private-grandchild","sessionId":"private-session"}`)
+	if info := r.toolContext(meta); info.Origin != NativeToolUnknown || info.ChildID != "" || info.OriginKnown {
+		t.Fatalf("unobserved child gained tool identity: %+v", info)
+	}
 	parseChild(t, r, "turn/completed", `{"threadId":"private-grandchild","turn":{"id":"early","status":"completed"}}`)
 	parseChild(t, r, "thread/started", `{"thread":{"id":"private-grandchild","parentThreadId":"private-child","sessionId":"private-session"}}`)
 	if len(r.snapshot().Children) != 0 {
@@ -309,7 +330,7 @@ func TestNativeChildCodexAncestryAndFollowup(t *testing.T) {
 		t.Fatalf("idle means completed: %+v", grand.value)
 	}
 	// Tool identity is checked before closure; closure revokes that observation.
-	info := r.toolContext(json.RawMessage(`{"threadId":"private-grandchild","sessionId":"private-session"}`))
+	info := r.toolContext(meta)
 	if info.Origin != NativeToolChild || info.ChildID != grand.value.ChildID || info.OriginKnown {
 		t.Fatalf("child context: %+v", info)
 	}
