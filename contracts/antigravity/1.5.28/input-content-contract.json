@@ -1,0 +1,127 @@
+{
+  "version": "1.5.28",
+  "platform": "linux-x64",
+  "archive": {
+    "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/linux-x64/cli_linux_x64.tar.gz",
+    "sha512": "011437903a2f6ecd91e7ad84730a8601429ae143efdbd3ffe1878147674bd5d083a692d6af5324dd85bb81806d7e78deacf0b97b2cb24e5a75711699597ebc11",
+    "member": "antigravity"
+  },
+  "binarySha256": "ac7c7ffdd49aad6a38cf7c71177782c29d2e8d6d7c7508951ba8674cca3dfb16",
+  "method": "Static Go reflection type metadata and bounded decoder/prompt-mapper disassembly from the checksum-matched ELF; no native invocation",
+  "publicACPModuleVersion": null,
+  "nativeTypes": {
+    "ImageContentBlock": [
+      "data:string",
+      "mimeType:string",
+      "uri?:string"
+    ],
+    "EmbeddedResourceContentBlock": "resource:EmbeddedResource",
+    "EmbeddedResource": [
+      "uri:string",
+      "mimeType?:string",
+      "text?:string",
+      "blob?:string"
+    ],
+    "ResourceLinkContentBlock": [
+      "uri:string",
+      "name:string",
+      "title?:string"
+    ]
+  },
+  "resourceLinkDecoder": {
+    "function": "messages.(*ContentBlocks).UnmarshalJSON",
+    "discriminator": "resource_link",
+    "typedDecodeCallAddress": "0x9153aa3",
+    "decodedTypeAddress": "0xfe95bd0",
+    "unknownFields": "No raw JSON or unknown-member map is stored; the decoder does not enable RejectUnknownMembers"
+  },
+  "resourceLinkPromptMapper": {
+    "function": "server.promptToUserMessage",
+    "typedBranchAddress": "0xd724a65",
+    "fields": [
+      "uri",
+      "name",
+      "title"
+    ],
+    "mapping": "Whole-file URI uses fileItem; other URIs use resourceLinkText and appendLineItem. MIME metadata has no decoded field and does not reach either path."
+  },
+  "adapterSubset": {
+    "images": "Bounded base64 PNG/JPEG/GIF with actual promptCapabilities.image",
+    "embeddedResources": "Non-file URI, MIME and UTF-8 text or base64 PDF with actual promptCapabilities.embeddedContext; application/octet-stream and all embedded file: URIs are explicitly rejected before admission. The file-scheme restriction is case-insensitive and conservatively includes PDF and query/fragment forms.",
+    "resourceLinks": "URI/name only; nonempty shared MediaType is explicitly rejected before admission rather than silently discarded",
+    "title": "Not exposed by the shared API"
+  },
+  "verificationLimits": "Checksum-matched static decoder and prompt-mapper evidence establishes the generic-blob skip and additional whole-file reference alongside preserved supplied nonempty text described here. It does not establish live selected-model, full media validity or size acceptance. Native image/audio/video blob branches are not exposed as embedded resources by this adapter. No public dependency version is inferred from runtime moduledata or the current ACP v1 specification.",
+  "embeddedResourcePromptMapper": {
+    "function": "server.promptToUserMessage",
+    "typedBranchAddress": "0xd7241f9",
+    "concreteTypeAddress": "0xfba88a0",
+    "itabAddress": "0x10528f48",
+    "blob": {
+      "mimeParseCallAddress": "0xd7242a0",
+      "mimeFilterRange": [
+        "0xd7242ae",
+        "0xd72438d"
+      ],
+      "recognizedTypes": [
+        "image/*",
+        "audio/*",
+        "video/*",
+        "application/pdf"
+      ],
+      "unsupportedTypeLogCallAddress": "0xd724480",
+      "skipJumpAddress": "0xd7244d1",
+      "skipTargetAddress": "0xd723753",
+      "supportedInlineMediaCallRange": [
+        "0xd7244d6",
+        "0xd72450d"
+      ],
+      "effect": "application/octet-stream is unchanged by MIME canonicalization, then skipped without appending a model-input item or returning an error",
+      "mimeHelpers": {
+        "parseInlineMimeTypeRange": [
+          "0xd726820",
+          "0xd726ae0"
+        ],
+        "canonicalizeMIMERange": [
+          "0xa03a860",
+          "0xa03a9e0"
+        ]
+      }
+    },
+    "text": {
+      "wholeFileURICheckRange": [
+        "0xd7246e6",
+        "0xd7246f3"
+      ],
+      "uriOnlyFileItemCallRange": [
+        "0xd72487f",
+        "0xd7248a2"
+      ],
+      "effect": "A matching whole-file URI adds a URI-only file item, then the continuation appends supplied nonempty Text as a text block. The supplied nonempty text is preserved alongside the additional file reference.",
+      "isWholeFileURIRange": [
+        "0xd727660",
+        "0xd727760"
+      ],
+      "wholeFileURIConditions": "Case-insensitive file:// prefix; no ? or #; nonempty non-directory DisplayURI",
+      "fileItemRange": [
+        "0xd725f20",
+        "0xd726160"
+      ],
+      "nonWholeFileTextCheckAddress": "0xd7246f9",
+      "wholeFileTextContinuation": {
+        "nonemptyTextCheckAddress": "0xd724911",
+        "originalTextLoadAddresses": [
+          "0xd724957",
+          "0xd72495f"
+        ],
+        "textBlockItemCallAddress": "0xd724967",
+        "textAppendAddress": "0xd7249d5",
+        "textBlockItemRange": [
+          "0xd726160",
+          "0xd726350"
+        ],
+        "preservedText": true
+      }
+    }
+  }
+}

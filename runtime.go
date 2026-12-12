@@ -32,8 +32,10 @@ type nativeAgent struct {
 	tools               *toolEndpoint
 	conversation, model string
 	failed              bool
-	gate                sync.Mutex
-	questions           questionState
+	// Immutable transport capabilities captured from the actual ACP initialize.
+	promptImages, promptResources bool
+	gate                          sync.Mutex
+	questions                     questionState
 }
 
 func mergeEnv(layers ...[]string) []string {
@@ -234,6 +236,25 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	if ctx.Err() != nil {
 		return Response{}, ctx.Err()
 	}
+	var content []ContentBlock
+	if request.Content != nil {
+		if request.Prompt != "" {
+			return Response{}, ErrInvalidContent
+		}
+		var err error
+		content, err = snapshotContent(ctx, n.config.Directory, request.Content)
+		if err != nil {
+			return Response{}, err
+		}
+		if err := n.checkContent(content); err != nil {
+			return Response{}, err
+		}
+	}
+	input, cleanup, err := n.nativeInput(ctx, request.Prompt, content)
+	if err != nil {
+		return Response{}, err
+	}
+	defer cleanup()
 	if emit == nil {
 		emit = func(Event) {}
 	}
@@ -256,14 +277,14 @@ func (r *SDKRuntime) Run(ctx context.Context, request Request, emit func(Event))
 	stop := context.AfterFunc(runCtx, n.conn.close)
 	defer stop()
 	var response Response
-	var err error
+	err = nil
 	switch n.config.Provider {
 	case Codex:
-		response, err = n.runCodex(runCtx, request.Prompt, nativeEmit)
+		response, err = n.runCodex(runCtx, input.([]map[string]any), nativeEmit)
 	case Claude:
-		response, err = n.runClaude(runCtx, request.Prompt, nativeEmit)
+		response, err = n.runClaude(runCtx, input, nativeEmit)
 	case Antigravity:
-		response, err = n.runAntigravity(runCtx, request.Prompt, nativeEmit)
+		response, err = n.runAntigravity(runCtx, input.([]map[string]any), nativeEmit)
 	}
 	// A native result ends the interaction window even while output delivery
 	// drains. Late user handlers cannot answer a later message.

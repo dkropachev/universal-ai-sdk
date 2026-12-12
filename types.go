@@ -62,6 +62,9 @@ type Request struct {
 	AgentID string
 	Agent   AgentConfig
 	Prompt  string
+	// Content is an ordered message, mutually exclusive with Prompt. Backends
+	// receive owned snapshots with file paths replaced by embedded bytes.
+	Content []ContentBlock
 }
 
 // Response may contain accounting even when Backend.Run returns an error.
@@ -128,6 +131,13 @@ type Event struct {
 type Task struct {
 	Agent  string
 	Prompt string
+}
+
+// ContentTask is an ordered message for ParallelContent. Task retains its
+// original two-field shape for existing positional and keyed string calls.
+type ContentTask struct {
+	Agent   string
+	Content []ContentBlock
 }
 
 type Result struct {

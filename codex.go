@@ -91,7 +91,7 @@ func (n *nativeAgent) initCodex(ctx context.Context, env []string, billing Billi
 	}
 	return nil
 }
-func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Event)) (response Response, err error) {
+func (n *nativeAgent) runCodex(ctx context.Context, input []map[string]any, emit func(Event)) (response Response, err error) {
 	scope := n.beginQuestionTurn(ctx)
 	defer n.endQuestionTurn(scope)
 	params := nativeObject(n.config.Native, "turn")
@@ -99,7 +99,7 @@ func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Eve
 		params["outputSchema"] = n.config.OutputSchema
 	}
 	params["threadId"] = n.conversation
-	params["input"] = []map[string]any{{"type": "text", "text": prompt, "text_elements": []any{}}}
+	params["input"] = input
 	var started struct {
 		Turn struct {
 			ID string `json:"id"`

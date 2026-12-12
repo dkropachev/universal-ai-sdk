@@ -6,6 +6,8 @@ Failed turns preserve available genuine assistant text and accounting. Native AP
 
 The Go adapter controls unmodified **Claude Code 2.1.337**, using bidirectional SDK stream-json over stdio. It retains one process per agent and submits sequential native user messages. Native tools, context management, compaction, subagents, skills and filesystem/plugin discovery remain in Claude Code.
 
+Ordered content messages use user `message.content` arrays: base64 image sources and embedded text/PDF document sources. The exact native binary's user-message schema and matching Agent SDK 0.3.337 serialization establish these wire shapes; the SDK's unpinned API peer and tool-output declarations are not used as proof of pinned input support. The shared subset, snapshot bounds, resource semantics and model-acceptance limits are documented in [content support](content.md) and [the pinned input contract](../contracts/claude/2.1.337/input-content-contract.json). Legacy string messages retain string content.
+
 Claude's default SDK prompt is minimal. The adapter explicitly uses the SDK mapping for `{type: "preset", preset: "claude_code", append: Instructions}`: omit `systemPrompt` from initialization and supply `appendSystemPrompt`. An empty `systemPrompt` would instead select the minimal prompt. This mapping was checked against the native initializer and the official SDK wrapper. See [official system-prompt documentation](https://code.claude.com/docs/en/agent-sdk/modifying-system-prompts).
 
 Supported `Native` options:

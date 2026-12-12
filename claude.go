@@ -16,7 +16,7 @@ func (n *nativeAgent) initClaude(ctx context.Context) error {
 	}
 	return n.conn.call(ctx, "initialize", params, nil)
 }
-func (n *nativeAgent) runClaude(ctx context.Context, prompt string, emit func(Event)) (response Response, err error) {
+func (n *nativeAgent) runClaude(ctx context.Context, input any, emit func(Event)) (response Response, err error) {
 	output := newClaudeOutput(emit)
 	lastAssistantError := false
 	defer func() {
@@ -24,7 +24,7 @@ func (n *nativeAgent) runClaude(ctx context.Context, prompt string, emit func(Ev
 			response.Text = output.output.text(output.output.latest)
 		}
 	}()
-	if err := n.conn.send(map[string]any{"type": "user", "session_id": n.conversation, "parent_tool_use_id": nil, "message": map[string]any{"role": "user", "content": prompt}}); err != nil {
+	if err := n.conn.send(map[string]any{"type": "user", "session_id": n.conversation, "parent_tool_use_id": nil, "message": map[string]any{"role": "user", "content": input}}); err != nil {
 		return response, err
 	}
 	for {

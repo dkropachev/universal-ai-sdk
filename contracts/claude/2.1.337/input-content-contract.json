@@ -1,0 +1,47 @@
+{
+  "version": "2.1.337",
+  "binarySha256": "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282",
+  "sdkWrapper": {
+    "package": "@anthropic-ai/claude-agent-sdk",
+    "version": "0.3.337",
+    "source": "https://registry.npmjs.org/@anthropic-ai/claude-agent-sdk/-/claude-agent-sdk-0.3.337.tgz",
+    "sdkMjsSha256": "ec94d296208f96d2dc5d2e415202de873629973037a8992ae8883ef1c6839457",
+    "declaration": "SDKUserMessage.message imports MessageParam from the API peer and explicitly documents string or ordered text/image/document blocks",
+    "apiPeerRange": ">=0.93.0",
+    "transport": "streamInput serializes the full SDKUserMessage as newline-delimited JSON; content arrays are preserved"
+  },
+  "nativeEmbeddedSchema": {
+    "method": "Static printable JavaScript schema inspection in the checksum-matched native binary; not inferred from an installed API peer or tool-output declarations",
+    "requestContentExcerpt": {
+      "byteOffset": 352274322,
+      "length": 3184,
+      "sha256": "11eecf0abe1d08e4d5be47c956c6d00152584a8a14e7eb68218c1385b53568c1"
+    },
+    "userEnvelopeChain": "outer type:user message:Us() -> V() -> role:user content:k() -> string or nt() blocks; nt() includes image:y() and document:H()",
+    "imageSources": [
+      "base64: media_type/data",
+      "url: url",
+      "file: file_id"
+    ],
+    "documentSources": [
+      "base64: media_type/data",
+      "text: media_type/data",
+      "content: string or text/image blocks",
+      "url: url",
+      "file: file_id"
+    ],
+    "documentOptionalFields": [
+      "title",
+      "context",
+      "citations",
+      "cache_control"
+    ],
+    "limits": "Media type, data and URL fields are strings in this schema. Descriptions identify image MIME types, PDF and plain text; they do not enforce media signatures, byte limits or URL policy."
+  },
+  "adapterSubset": {
+    "images": "base64 PNG/JPEG/GIF, validated and bounded by the shared API",
+    "documents": "embedded UTF-8 text/plain or base64 application/pdf; identifying URI is document context",
+    "unsupported": "Generic binary documents and resource links are rejected; no native URL/File API sources or implicit uploads/downloads are exposed"
+  },
+  "verificationLimits": "Pinned wire shape and offline fixtures do not prove selected-model, cloud-route, beta-feature or live media acceptance. ReadOutput image/PDF declarations describe tool outputs and are not the source of this user-input contract."
+}

@@ -16,6 +16,9 @@ import (
 type backend struct{}
 func(backend) Run(ctx context.Context,r agents.Request,emit func(agents.Event))(agents.Response,error){return agents.Response{Text:r.AgentID+":"+r.Prompt},ctx.Err()}
 func(backend) CloseAgent(context.Context,string)error{return nil}
+type contentBackend struct{backend}
+func(contentBackend) ValidateContent(agents.Request)error{return nil}
+func(contentBackend) Run(ctx context.Context,r agents.Request,emit func(agents.Event))(agents.Response,error){return agents.Response{Text:r.Content[0].Text},ctx.Err()}
 func main(){
  ctx:=context.Background()
  team,err:=agents.New(agents.Options{Backend:backend{},QueueCapacity:2,ProviderConcurrency:map[agents.Provider]int{agents.Codex:1},Agents:map[string]agents.AgentConfig{"builder":{Provider:agents.Codex,OnApproval:func(context.Context,agents.ApprovalRequest)(agents.ApprovalDecision,error){return agents.Deny,nil}}}})
@@ -29,6 +32,12 @@ func main(){
  if s:=team.Status();len(s.Agents)!=1||s.QueueStatus!=(agents.QueueStatus{}){panic("invalid workload snapshot")}
  if _,err:=team.Run(ctx,"builder","wrapper");err!=nil{panic(err)}
  if outcomes:=team.Parallel(ctx,agents.Task{Agent:"builder",Prompt:"follow-up"});outcomes[0].Err!=nil{panic(outcomes[0].Err)}
+ rich,err:=agents.New(agents.Options{Backend:contentBackend{},Agents:map[string]agents.AgentConfig{"builder":{Provider:agents.Codex}}});if err!=nil{panic(err)};defer rich.Close()
+ blocks:=[]agents.ContentBlock{{Type:agents.ContentText,Text:"image review"}}
+ if _,err:=rich.RunContent(ctx,"builder",blocks...);err!=nil{panic(err)}
+ if outcomes:=rich.ParallelContent(ctx,agents.ContentTask{Agent:"builder",Content:blocks});outcomes[0].Err!=nil{panic(outcomes[0].Err)}
+ owned,err:=rich.Start(ctx,"builder");if err!=nil{panic(err)};defer owned.Close()
+ contentHandle,err:=owned.MessageContent(ctx,blocks...);if err!=nil{panic(err)};if _,err:=contentHandle.Wait(ctx);err!=nil{panic(err)}
 }
 GO
 go mod tidy

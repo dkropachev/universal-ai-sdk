@@ -109,24 +109,25 @@ func TestNativeFixture(t *testing.T) {
 				os.Exit(4)
 			}
 			var message struct {
-				Content string `json:"content"`
+				Content json.RawMessage `json:"content"`
 			}
 			_ = json.Unmarshal(f["message"], &message)
+			prompt := fixtureContentText(p, message.Content)
 			turns++
 			send(map[string]any{"type": "system", "subtype": "init", "session_id": session})
-			if fixtureStream(p, message.Content, session, "", send, reply) {
+			if fixtureStream(p, prompt, session, "", send, reply) {
 				continue
 			}
-			text := fixturePrompt(message.Content, endpoint, token, send)
-			if value, ok := fixtureQuestions(p, message.Content, session, "", send, decoder); ok {
+			text := fixturePrompt(prompt, endpoint, token, send)
+			if value, ok := fixtureQuestions(p, prompt, session, "", send, decoder); ok {
 				text = value
 			}
-			if outputSchema != nil && message.Content == "structured-missing" {
+			if outputSchema != nil && prompt == "structured-missing" {
 				// Valid JSON in ordinary text cannot substitute for a missing native
 				// structured_output field.
 				text = `{"count":999}`
 			}
-			if message.Content == "approval" {
+			if prompt == "approval" {
 				send(map[string]any{"type": "control_request", "request_id": "approval", "request": map[string]any{"subtype": "can_use_tool", "tool_name": "Bash", "input": map[string]any{"command": "echo test"}}})
 				// A keepalive while the host is answering verifies the continuous reader.
 				send(map[string]any{"type": "keep_alive"})
@@ -140,7 +141,7 @@ func TestNativeFixture(t *testing.T) {
 			}
 			result := map[string]any{"type": "result", "subtype": "success", "session_id": session, "parent_tool_use_id": nil, "result": text, "total_cost_usd": float64(turns) * .01, "modelUsage": map[string]any{"test": map[string]any{"inputTokens": 100 * turns, "outputTokens": 20 * turns, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "webSearchRequests": 0}}}
 			if outputSchema != nil {
-				if structured := fixtureStructuredOutput(message.Content, turns); structured != nil {
+				if structured := fixtureStructuredOutput(prompt, turns); structured != nil {
 					result["structured_output"] = structured
 				}
 			}
@@ -152,7 +153,7 @@ func TestNativeFixture(t *testing.T) {
 			initSeen = true
 			if p == Antigravity {
 				appendSupported := os.Getenv("FIXTURE_NO_APPEND") != "1"
-				reply(map[string]any{"protocolVersion": 1, "authMethods": []any{map[string]any{"id": "gemini-api-key"}, map[string]any{"id": "agent-platform"}}, "agentInfo": map[string]any{"version": "1.5.28"}, "agentCapabilities": map[string]any{"mcpCapabilities": map[string]any{"http": true}, "_meta": map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]any{"append": appendSupported}}}}})
+				reply(map[string]any{"protocolVersion": 1, "authMethods": []any{map[string]any{"id": "gemini-api-key"}, map[string]any{"id": "agent-platform"}}, "agentInfo": map[string]any{"version": "1.5.28"}, "agentCapabilities": map[string]any{"promptCapabilities": fixturePromptCapabilities(), "mcpCapabilities": map[string]any{"http": true}, "_meta": map[string]any{"antigravity": map[string]any{"systemPrompt": map[string]any{"append": appendSupported}}}}})
 			} else {
 				reply(map[string]any{})
 			}
@@ -223,18 +224,10 @@ func TestNativeFixture(t *testing.T) {
 			if p == Codex {
 				outputSchema = params["outputSchema"]
 				fixtureCheckOutputSchema(outputSchema)
-				var input []struct {
-					Text string `json:"text"`
-				}
-				_ = json.Unmarshal(params["input"], &input)
-				prompt = input[0].Text
+				prompt = fixtureContentText(p, params["input"])
 				reply(map[string]any{"turn": map[string]any{"id": turn}})
 			} else {
-				var input []struct {
-					Text string `json:"text"`
-				}
-				_ = json.Unmarshal(params["prompt"], &input)
-				prompt = input[0].Text
+				prompt = fixtureContentText(p, params["prompt"])
 			}
 			if fixtureStream(p, prompt, session, turn, send, reply) {
 				continue
@@ -722,7 +715,7 @@ func TestProtocolReaderContinuesDuringCallback(t *testing.T) {
 	if err := conn.call(ctx, "thread/start", map[string]any{}, nil); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.call(ctx, "turn/start", map[string]any{"input": []any{map[string]any{"text": "approval"}}}, nil); err != nil {
+	if err := conn.call(ctx, "turn/start", map[string]any{"input": []any{map[string]any{"type": "text", "text": "approval", "text_elements": []any{}}}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	select {
