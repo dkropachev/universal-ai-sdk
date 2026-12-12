@@ -18,7 +18,7 @@ if err != nil {
 // Supply config to Options.Agents before New/Start.
 ```
 
-`Bind` copies the configuration, validates directory identity, and rejects conflicting directories. Native workspaces also reject a different provider. Both paths must be existing absolute plain directories; symlinks in a supplied path are rejected. Caller-prepared worktrees, ordinary directories, and their files always remain caller-owned. Even `RemoveCleanWorkspace` cannot authorize their deletion.
+`Bind` copies the configuration, validates directory identity, and rejects conflicting directories. Native workspaces also reject a different provider. Both paths must be existing absolute plain directories; symlinks in a supplied path are rejected, including components followed by `..`. Caller-prepared worktrees, ordinary directories, and their files always remain caller-owned. Even `RemoveCleanWorkspace` cannot authorize their deletion.
 
 For native creation, pass the backend used for execution and set `Mode: NativeWorkspace`, `Provider`, the caller-owned source checkout in `SourceDirectory`, and an existing private `Root`. Do not set `Directory`. The SDK reserves a unique container under Root, then supplies the source checkout, a new `worktree` path and ownership token to `BackendWorkspace.CreateWorkspace`. Only a matching creation receipt establishes native ownership. A nonnil workspace returned together with an error retains the container, requested path, ownership information, and error for inspection. Keep that handle even when creation fails or is canceled.
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -281,7 +282,13 @@ func copyWorkspaceConfig(config AgentConfig) (copied AgentConfig, err error) {
 	if err != nil {
 		return AgentConfig{}, invalid()
 	}
-	var serialized AgentConfig
+	// Decode only fields that still need copying. OutputSchema already has a
+	// precise normalized document; decoding it into interface{} would impose
+	// float64 limits on otherwise valid JSON Schema numbers.
+	var serialized struct {
+		Native map[string]any `json:"native"`
+		Tools  []Tool         `json:"tools"`
+	}
 	if err = json.Unmarshal(data, &serialized); err != nil {
 		return AgentConfig{}, invalid()
 	}
@@ -400,6 +407,31 @@ func (w *Workspace) removeContainer() error {
 func workspaceDirectory(path string) (string, os.FileInfo, error) {
 	if path == "" || !filepath.IsAbs(path) {
 		return "", nil, typed(ErrOwnershipConflict, "workspace path must be absolute")
+	}
+	// Inspect the original components before Clean can erase a symlink followed
+	// by "..". Each preceding component must exist as a plain directory, as it
+	// would when the caller's path is traversed by the filesystem.
+	volume := filepath.VolumeName(path)
+	walked := volume + string(os.PathSeparator)
+	for _, component := range strings.Split(filepath.ToSlash(path[len(volume):]), "/") {
+		switch component {
+		case "", ".":
+			continue
+		case "..":
+			walked = filepath.Dir(walked)
+			continue
+		}
+		walked = filepath.Join(walked, component)
+		info, err := os.Lstat(walked)
+		if err != nil {
+			return "", nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", nil, typed(ErrOwnershipConflict, "workspace path cannot contain symlinks")
+		}
+		if !info.IsDir() {
+			return "", nil, typed(ErrOwnershipConflict, "workspace path must be a plain directory")
+		}
 	}
 	path = filepath.Clean(path)
 	canonical, err := filepath.EvalSymlinks(path)

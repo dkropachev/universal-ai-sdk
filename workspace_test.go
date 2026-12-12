@@ -8,7 +8,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -55,9 +54,21 @@ func (b *workspaceBackend) RemoveWorkspace(ctx context.Context, r NativeWorkspac
 func nativeWorkspaceBackend() *workspaceBackend {
 	return &workspaceBackend{capability: WorkspaceCapability{Provider: Claude, Version: "fixture-1", Capability: Capability{Feature: FeatureWorkspaceIsolation, Support: SupportSupported, Availability: AvailabilityAvailable, Evidence: "deterministic ownership/create/inspect/remove fixture"}}}
 }
+
+// Positive fixtures use physical paths even when the host TMPDIR is a symlink.
+// Tests that exercise symlink rejection construct their links explicitly.
+func workspaceTempDir(t *testing.T) string {
+	t.Helper()
+	path, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func prepareTestWorkspace(t *testing.T, b *workspaceBackend, cleanup WorkspaceCleanup) *Workspace {
 	t.Helper()
-	w, err := PrepareWorkspace(context.Background(), b, WorkspaceOptions{Mode: NativeWorkspace, SourceDirectory: t.TempDir(), Provider: Claude, Root: t.TempDir(), Cleanup: cleanup})
+	w, err := PrepareWorkspace(context.Background(), b, WorkspaceOptions{Mode: NativeWorkspace, SourceDirectory: workspaceTempDir(t), Provider: Claude, Root: workspaceTempDir(t), Cleanup: cleanup})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +78,7 @@ func prepareTestWorkspace(t *testing.T, b *workspaceBackend, cleanup WorkspaceCl
 func TestCallerWorkspaceBindingNeverOwnsOrDeletes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	directory := t.TempDir()
+	directory := workspaceTempDir(t)
 	file := filepath.Join(directory, "caller.txt")
 	if err := os.WriteFile(file, []byte("keep"), 0600); err != nil {
 		t.Fatal(err)
@@ -110,7 +121,7 @@ func TestNativeWorkspaceCapabilitiesGateCreation(t *testing.T) {
 		if err != nil || s.Lookup(FeatureWorkspaceIsolation).Support != SupportUnsupported {
 			t.Fatalf("reviewed %s: %+v %v", p, s, err)
 		}
-		w, err := PrepareWorkspace(context.Background(), &SDKRuntime{}, WorkspaceOptions{Mode: NativeWorkspace, SourceDirectory: t.TempDir(), Provider: p, Root: t.TempDir()})
+		w, err := PrepareWorkspace(context.Background(), &SDKRuntime{}, WorkspaceOptions{Mode: NativeWorkspace, SourceDirectory: workspaceTempDir(t), Provider: p, Root: workspaceTempDir(t)})
 		if w != nil || !errors.Is(err, ErrUnsupportedFeature) {
 			t.Fatalf("unsupported %s: %v %v", p, w, err)
 		}
@@ -130,8 +141,8 @@ func TestNativeWorkspaceCapabilitiesGateCreation(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			b := nativeWorkspaceBackend()
 			tc.mutate(b)
-			root := t.TempDir()
-			w, err := PrepareWorkspace(context.Background(), b, WorkspaceOptions{Mode: NativeWorkspace, SourceDirectory: t.TempDir(), Provider: Claude, Root: root})
+			root := workspaceTempDir(t)
+			w, err := PrepareWorkspace(context.Background(), b, WorkspaceOptions{Mode: NativeWorkspace, SourceDirectory: workspaceTempDir(t), Provider: Claude, Root: root})
 			entries, _ := os.ReadDir(root)
 			if w != nil || !errors.Is(err, tc.want) || b.creates.Load() != 0 || len(entries) != 0 {
 				t.Fatalf("gate: %v %v calls %d entries %d", w, err, b.creates.Load(), len(entries))
@@ -202,7 +213,7 @@ func TestNativeWorkspaceFailureAndCancellationRetainOwnership(t *testing.T) {
 				}
 				return NativeWorkspaceReceipt{ID: r.ID, Directory: r.Directory}, failure
 			}
-			w, err := PrepareWorkspace(ctx, b, WorkspaceOptions{Mode: NativeWorkspace, SourceDirectory: t.TempDir(), Provider: Claude, Root: t.TempDir(), Cleanup: RemoveCleanWorkspace})
+			w, err := PrepareWorkspace(ctx, b, WorkspaceOptions{Mode: NativeWorkspace, SourceDirectory: workspaceTempDir(t), Provider: Claude, Root: workspaceTempDir(t), Cleanup: RemoveCleanWorkspace})
 			want := error(failure)
 			if cancel {
 				want = context.Canceled
@@ -228,7 +239,7 @@ func TestNativeWorkspaceUncertainReceiptAndEscapesPreserved(t *testing.T) {
 	for _, tc := range []string{"wrong-token", "escape", "no-receipt", "symlink"} {
 		t.Run(tc, func(t *testing.T) {
 			b := nativeWorkspaceBackend()
-			outside := t.TempDir()
+			outside := workspaceTempDir(t)
 			if err := os.WriteFile(filepath.Join(outside, "keep"), []byte("keep"), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -253,7 +264,7 @@ func TestNativeWorkspaceUncertainReceiptAndEscapesPreserved(t *testing.T) {
 				}
 				return receipt, nil
 			}
-			w, err := PrepareWorkspace(context.Background(), b, WorkspaceOptions{Mode: NativeWorkspace, SourceDirectory: t.TempDir(), Provider: Claude, Root: t.TempDir(), Cleanup: RemoveCleanWorkspace})
+			w, err := PrepareWorkspace(context.Background(), b, WorkspaceOptions{Mode: NativeWorkspace, SourceDirectory: workspaceTempDir(t), Provider: Claude, Root: workspaceTempDir(t), Cleanup: RemoveCleanWorkspace})
 			if err == nil || w == nil {
 				t.Fatalf("invalid receipt accepted: %v %v", w, err)
 			}
@@ -271,15 +282,25 @@ func TestNativeWorkspaceUncertainReceiptAndEscapesPreserved(t *testing.T) {
 }
 
 func TestWorkspacePathValidationAndReplacement(t *testing.T) {
-	real := t.TempDir()
-	link := filepath.Join(t.TempDir(), "link")
+	real := workspaceTempDir(t)
+	link := filepath.Join(workspaceTempDir(t), "link")
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	for _, path := range []string{"", "relative", link} {
+	for _, path := range []string{"", "relative", link, link + string(os.PathSeparator) + "..", real + string(os.PathSeparator) + "missing" + string(os.PathSeparator) + ".."} {
 		if _, err := PrepareWorkspace(context.Background(), nil, WorkspaceOptions{Mode: CallerWorkspace, Directory: path}); err == nil {
 			t.Fatalf("accepted invalid directory %q", path)
 		}
+	}
+	// A plain existing child followed by ".." still names its caller-selected
+	// parent. Rejection of symlinks must not retarget ordinary path traversal.
+	child := filepath.Join(real, "child")
+	if err := os.Mkdir(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	w, err := PrepareWorkspace(context.Background(), nil, WorkspaceOptions{Mode: CallerWorkspace, Directory: child + string(os.PathSeparator) + ".."})
+	if err != nil || w.Snapshot().Directory != real {
+		t.Fatalf("plain parent traversal: %v %v", w, err)
 	}
 	for _, swap := range []string{"directory", "container", "root", "source"} {
 		t.Run(swap, func(t *testing.T) {
@@ -342,22 +363,44 @@ func TestWorkspaceUnknownInspectionAndCleanupFailure(t *testing.T) {
 func TestWorkspaceCleanupIsSerializedAndIdempotent(t *testing.T) {
 	b := nativeWorkspaceBackend()
 	w := prepareTestWorkspace(t, b, RemoveCleanWorkspace)
-	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := make(chan struct{})
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	b.inspect = func(ctx context.Context, _ NativeWorkspaceReceipt) (bool, error) {
+		select {
+		case entered <- struct{}{}:
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+		select {
+		case <-release:
+			return false, nil
+		case <-ctx.Done():
+			return false, ctx.Err()
+		}
+	}
+	results := make(chan error, 8)
+	for i := 0; i < cap(results); i++ {
 		go func() {
-			defer wg.Done()
-			if err := w.Cleanup(context.Background()); err != nil {
-				t.Error(err)
-			}
+			<-start
+			results <- w.Cleanup(ctx)
 		}()
 	}
-	done := make(chan struct{})
-	go func() { wg.Wait(); close(done) }()
+	close(start)
 	select {
-	case <-done:
-	case <-time.After(3 * time.Second):
-		t.Fatal("concurrent cleanup did not finish")
+	case <-entered:
+	case <-ctx.Done():
+		cancel()
+	}
+	close(release)
+	// Always join every bounded operation before reporting failures. Workers
+	// never use testing.T, including when cancellation releases a blocked call.
+	for i := 0; i < cap(results); i++ {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
 	}
 	if b.removes.Load() != 1 {
 		t.Fatalf("removal repeated %d times", b.removes.Load())
@@ -370,7 +413,7 @@ func TestWorkspaceBindConflictAndCopy(t *testing.T) {
 	if _, err := w.Bind(AgentConfig{Provider: Codex}); !errors.Is(err, ErrOwnershipConflict) {
 		t.Fatal(err)
 	}
-	if _, err := w.Bind(AgentConfig{Provider: Claude, Directory: t.TempDir()}); !errors.Is(err, ErrOwnershipConflict) {
+	if _, err := w.Bind(AgentConfig{Provider: Claude, Directory: workspaceTempDir(t)}); !errors.Is(err, ErrOwnershipConflict) {
 		t.Fatal(err)
 	}
 	original := AgentConfig{Provider: Claude, Native: map[string]any{"effort": "low"}}
@@ -416,7 +459,7 @@ func TestWorkspaceEmptyFailedCreationCanCleanOnlySDKContainer(t *testing.T) {
 	b.create = func(context.Context, NativeWorkspaceRequest) (NativeWorkspaceReceipt, error) {
 		return NativeWorkspaceReceipt{}, errors.New("failed before creation")
 	}
-	w, err := PrepareWorkspace(context.Background(), b, WorkspaceOptions{Mode: NativeWorkspace, SourceDirectory: t.TempDir(), Provider: Claude, Root: t.TempDir(), Cleanup: RemoveCleanWorkspace})
+	w, err := PrepareWorkspace(context.Background(), b, WorkspaceOptions{Mode: NativeWorkspace, SourceDirectory: workspaceTempDir(t), Provider: Claude, Root: workspaceTempDir(t), Cleanup: RemoveCleanWorkspace})
 	if err == nil || w == nil {
 		t.Fatalf("missing partial handle: %v %v", w, err)
 	}
@@ -495,7 +538,7 @@ func TestNativeWorkspaceGitFixturePreservesIgnoredChangesAndCommits(t *testing.T
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	repo := t.TempDir()
+	repo := workspaceTempDir(t)
 	workspaceGit(t, ctx, repo, "init", "-q")
 	workspaceGit(t, ctx, repo, "config", "user.email", "fixture@example.invalid")
 	workspaceGit(t, ctx, repo, "config", "user.name", "Fixture")
@@ -530,7 +573,7 @@ func TestNativeWorkspaceGitFixturePreservesIgnoredChangesAndCommits(t *testing.T
 				}
 				return exec.CommandContext(ctx, "git", "-C", repo, "worktree", "remove", r.Directory).Run()
 			}
-			w, err := PrepareWorkspace(ctx, b, WorkspaceOptions{Mode: NativeWorkspace, SourceDirectory: repo, Provider: Claude, Root: t.TempDir(), Cleanup: RemoveCleanWorkspace})
+			w, err := PrepareWorkspace(ctx, b, WorkspaceOptions{Mode: NativeWorkspace, SourceDirectory: repo, Provider: Claude, Root: workspaceTempDir(t), Cleanup: RemoveCleanWorkspace})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -755,5 +798,37 @@ func TestWorkspaceBindOwnsConfigurationAndPreservesCallbacks(t *testing.T) {
 	after := w.Snapshot()
 	if after.ID != before.ID || after.State != "ready" || !after.NativeOwned || b.removes.Load() != 0 {
 		t.Fatalf("configuration copying changed ownership: %+v", after)
+	}
+}
+
+func TestWorkspaceBindPreservesValidLargeOutputSchemaNumbers(t *testing.T) {
+	for _, maximum := range []json.Number{"9007199254740993", "1e400"} {
+		t.Run(string(maximum), func(t *testing.T) {
+			b := nativeWorkspaceBackend()
+			original := AgentConfig{Provider: Claude, OutputSchema: map[string]any{"type": "number", "maximum": maximum}}
+			baseline, err := New(Options{Backend: b, Agents: map[string]AgentConfig{"worker": original}})
+			if err != nil {
+				t.Fatalf("baseline New rejected valid schema: %v", err)
+			}
+			defer baseline.Close()
+			w := prepareTestWorkspace(t, b, PreserveWorkspace)
+			bound, err := w.Bind(original)
+			if err != nil {
+				t.Fatalf("Bind rejected valid schema: %v", err)
+			}
+			data, err := json.Marshal(bound.OutputSchema)
+			if err != nil || !strings.Contains(string(data), `"maximum":`+string(maximum)) {
+				t.Fatalf("bound schema lost precise maximum: %s %v", data, err)
+			}
+			constructed, err := New(Options{Backend: b, Agents: map[string]AgentConfig{"worker": bound}})
+			if err != nil {
+				t.Fatalf("New rejected bound schema: %v", err)
+			}
+			defer constructed.Close()
+			bound.OutputSchema["maximum"] = 0
+			if original.OutputSchema["maximum"] != maximum {
+				t.Fatal("bound schema aliases caller document")
+			}
+		})
 	}
 }
