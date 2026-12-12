@@ -52,7 +52,13 @@ func fixtureContentText(provider Provider, raw json.RawMessage) string {
 		if json.NewEncoder(file).Encode(capture) != nil {
 			os.Exit(20)
 		}
-		_ = file.Close()
+		if file.Close() != nil {
+			os.Exit(20)
+		}
+		// Publish readiness only after the complete JSON record is closed.
+		if os.WriteFile(path+".ready", nil, 0600) != nil {
+			os.Exit(20)
+		}
 	}
 	var plain string
 	if json.Unmarshal(raw, &plain) == nil {
@@ -206,6 +212,10 @@ func TestNativeOrderedContentAndRedaction(t *testing.T) {
 func TestNativeContentRejectionPreservesConversation(t *testing.T) {
 	resource := ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: "urn:secret-resource", MediaType: "text/plain", Data: []byte("secret-resource-data")}}
 	link := ContentBlock{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "https://example.invalid/secret-link", Name: "secret-name"}}
+	sourcePath := filepath.Join(t.TempDir(), "secret-source")
+	if err := os.WriteFile(sourcePath, []byte("secret-resource-data"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, test := range []struct {
 		name  string
 		p     Provider
@@ -214,6 +224,13 @@ func TestNativeContentRejectionPreservesConversation(t *testing.T) {
 	}{
 		{"codex-resource", Codex, "", resource}, {"codex-link", Codex, "", link}, {"claude-link", Claude, "", link},
 		{"claude-blob", Claude, "", ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: "urn:blob", MediaType: "application/octet-stream", Data: []byte("blob")}}},
+		{"acp-blob", Antigravity, "", ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: "urn:blob", MediaType: "application/octet-stream", Data: []byte("blob")}}},
+		{"acp-blob-path", Antigravity, "", ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: "urn:blob", MediaType: "application/octet-stream", Path: sourcePath}}},
+		{"acp-file-text", Antigravity, "", ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: "file:///secret-file.txt", MediaType: "text/plain", Data: []byte("accepted version")}}},
+		{"acp-file-text-case", Antigravity, "", ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: "FiLe:///secret-file.txt", MediaType: "text/plain", Data: []byte("accepted version")}}},
+		{"acp-file-text-path", Antigravity, "", ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: "file:///secret-file.txt", MediaType: "text/plain", Path: sourcePath}}},
+		{"acp-file-pdf", Antigravity, "", ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: "file:///secret-file.pdf", MediaType: "application/pdf", Data: []byte("%PDF-accepted version")}}},
+		{"acp-file-query", Antigravity, "", ContentBlock{Type: ContentResource, Resource: &ResourceContent{URI: "file:///secret-file.txt?version=1", MediaType: "text/plain", Data: []byte("accepted version")}}},
 		{"acp-link-mime", Antigravity, "", ContentBlock{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: "https://example.invalid/secret-link", Name: "secret-name", MediaType: "text/plain"}}},
 		{"acp-image-absent", Antigravity, "FIXTURE_NO_CONTENT_CAPS=1", ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: testContentPNG(t)}}},
 		{"acp-image-false", Antigravity, "FIXTURE_NO_CONTENT_IMAGE=1", ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: testContentPNG(t)}}},
@@ -245,6 +262,9 @@ func TestNativeContentRejectionPreservesConversation(t *testing.T) {
 			// Direct backend callers must get the same rejection without poisoning.
 			if _, err := r.Run(ctx, Request{AgentID: a.c.id, Content: []ContentBlock{test.block}}, nil); !errors.Is(err, ErrUnsupportedContent) {
 				t.Fatal(err)
+			}
+			if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) || len(team.Ledger().Entries()) != 0 {
+				t.Fatal("direct rejected prompt sent or accounted")
 			}
 			h, err := a.Message(ctx, "healthy-followup")
 			if err != nil {
@@ -284,8 +304,8 @@ func TestNativeContentCancelCleansSnapshotsWithoutReplay(t *testing.T) {
 			}
 			deadline := time.Now().Add(5 * time.Second)
 			for {
-				stat, err := os.Stat(path)
-				if err == nil && stat.Size() > 0 {
+				_, err := os.Stat(path + ".ready")
+				if err == nil {
 					break
 				}
 				if time.Now().After(deadline) {
@@ -313,6 +333,66 @@ func TestNativeContentCancelCleansSnapshotsWithoutReplay(t *testing.T) {
 				t.Fatal("replay or accounting count")
 			}
 		})
+	}
+}
+
+func TestNativeContentFileLinkRemainsReference(t *testing.T) {
+	ctx, cancelTest := contentTestContext(t)
+	path := filepath.Join(t.TempDir(), "capture")
+	r, config := contentFixtureRuntime(t, Antigravity, "FIXTURE_CONTENT_CAPTURE="+path)
+	team, err := New(Options{Backend: r, Agents: map[string]AgentConfig{"a": config}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contentTestCleanup(t, cancelTest, team.Close)
+	uri := "file:///intentionally-referenced-file.txt"
+	if _, err := contentTestRunContent(t, ctx, team, "a", ContentBlock{Type: ContentResourceLink, ResourceLink: &ResourceLinkContent{URI: uri, Name: "reference"}}); err != nil {
+		t.Fatal(err)
+	}
+	captures := readContentCaptures(t, path)
+	var wire []map[string]any
+	if len(captures) != 1 || json.Unmarshal(captures[0].Blocks, &wire) != nil || !reflect.DeepEqual(wire, []map[string]any{{"type": "resource_link", "uri": uri, "name": "reference"}}) {
+		t.Fatal("file link changed or omitted")
+	}
+}
+
+func TestCodexContentAbsolutePathsWithRelativeTempDirectory(t *testing.T) {
+	ctx, cancelTest := contentTestContext(t)
+	path := filepath.Join(t.TempDir(), "capture")
+	tempDirectory, agentDirectory := t.TempDir(), t.TempDir()
+	r, config := contentFixtureRuntime(t, Codex, "FIXTURE_CONTENT_CAPTURE="+path)
+	config.Directory = agentDirectory
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	relativeTemp, err := filepath.Rel(cwd, tempDirectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, relativeTemp)
+	}
+	team, err := New(Options{Backend: r, Agents: map[string]AgentConfig{"a": config}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contentTestCleanup(t, cancelTest, team.Close)
+	data := testContentPNG(t)
+	if _, err := contentTestRunContent(t, ctx, team, "a", ContentBlock{Type: ContentImage, Image: &ImageContent{MediaType: "image/png", Data: data}}); err != nil {
+		t.Fatal("native fixture could not read prepared image from its working directory:", err)
+	}
+	captures := readContentCaptures(t, path)
+	if len(captures) != 1 || len(captures[0].Files) != 1 {
+		t.Fatal("image not captured")
+	}
+	for name, captured := range captures[0].Files {
+		if !filepath.IsAbs(name) || !bytes.Equal(captured, data) {
+			t.Fatal("prepared path is relative or image bytes changed")
+		}
+		if _, err := os.Stat(name); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("prepared image was not cleaned up", err)
+		}
 	}
 }
 

@@ -10,10 +10,23 @@
   "method": "Static Go reflection type metadata and bounded decoder/prompt-mapper disassembly from the checksum-matched ELF; no native invocation",
   "publicACPModuleVersion": null,
   "nativeTypes": {
-    "ImageContentBlock": ["data:string", "mimeType:string", "uri?:string"],
+    "ImageContentBlock": [
+      "data:string",
+      "mimeType:string",
+      "uri?:string"
+    ],
     "EmbeddedResourceContentBlock": "resource:EmbeddedResource",
-    "EmbeddedResource": ["uri:string", "mimeType?:string", "text?:string", "blob?:string"],
-    "ResourceLinkContentBlock": ["uri:string", "name:string", "title?:string"]
+    "EmbeddedResource": [
+      "uri:string",
+      "mimeType?:string",
+      "text?:string",
+      "blob?:string"
+    ],
+    "ResourceLinkContentBlock": [
+      "uri:string",
+      "name:string",
+      "title?:string"
+    ]
   },
   "resourceLinkDecoder": {
     "function": "messages.(*ContentBlocks).UnmarshalJSON",
@@ -25,14 +38,76 @@
   "resourceLinkPromptMapper": {
     "function": "server.promptToUserMessage",
     "typedBranchAddress": "0xd724a65",
-    "fields": ["uri", "name", "title"],
+    "fields": [
+      "uri",
+      "name",
+      "title"
+    ],
     "mapping": "Whole-file URI uses fileItem; other URIs use resourceLinkText and appendLineItem. MIME metadata has no decoded field and does not reach either path."
   },
   "adapterSubset": {
     "images": "Bounded base64 PNG/JPEG/GIF with actual promptCapabilities.image",
-    "embeddedResources": "URI, MIME and text/blob with actual promptCapabilities.embeddedContext",
+    "embeddedResources": "Non-file URI, MIME and UTF-8 text or base64 PDF with actual promptCapabilities.embeddedContext; application/octet-stream and all embedded file: URIs are explicitly rejected before admission. The file-scheme restriction is case-insensitive and conservatively includes PDF and query/fragment forms.",
     "resourceLinks": "URI/name only; nonempty shared MediaType is explicitly rejected before admission rather than silently discarded",
     "title": "Not exposed by the shared API"
   },
-  "verificationLimits": "Static representation and decoder/mapping evidence do not establish live selected-model, MIME or size acceptance. No public dependency version is inferred from runtime moduledata or the current ACP v1 specification."
+  "verificationLimits": "Checksum-matched static decoder and prompt-mapper evidence establishes the generic-blob skip and whole-file text conversion described here. It does not establish live selected-model, full media validity or size acceptance. Native image/audio/video blob branches are not exposed as embedded resources by this adapter. No public dependency version is inferred from runtime moduledata or the current ACP v1 specification.",
+  "embeddedResourcePromptMapper": {
+    "function": "server.promptToUserMessage",
+    "typedBranchAddress": "0xd7241f9",
+    "concreteTypeAddress": "0xfba88a0",
+    "itabAddress": "0x10528f48",
+    "blob": {
+      "mimeParseCallAddress": "0xd7242a0",
+      "mimeFilterRange": [
+        "0xd7242ae",
+        "0xd72438d"
+      ],
+      "recognizedTypes": [
+        "image/*",
+        "audio/*",
+        "video/*",
+        "application/pdf"
+      ],
+      "unsupportedTypeLogCallAddress": "0xd724480",
+      "skipJumpAddress": "0xd7244d1",
+      "skipTargetAddress": "0xd723753",
+      "supportedInlineMediaCallRange": [
+        "0xd7244d6",
+        "0xd72450d"
+      ],
+      "effect": "application/octet-stream is unchanged by MIME canonicalization, then skipped without appending a model-input item or returning an error",
+      "mimeHelpers": {
+        "parseInlineMimeTypeRange": [
+          "0xd726820",
+          "0xd726ae0"
+        ],
+        "canonicalizeMIMERange": [
+          "0xa03a860",
+          "0xa03a9e0"
+        ]
+      }
+    },
+    "text": {
+      "wholeFileURICheckRange": [
+        "0xd7246e6",
+        "0xd7246f3"
+      ],
+      "textCheckAddress": "0xd7246f9",
+      "uriOnlyFileItemCallRange": [
+        "0xd72487f",
+        "0xd7248a2"
+      ],
+      "effect": "Whole-file URI is checked before supplied text; matching URI creates a file item without a text argument",
+      "isWholeFileURIRange": [
+        "0xd727660",
+        "0xd727760"
+      ],
+      "wholeFileURIConditions": "Case-insensitive file:// prefix; no ? or #; nonempty non-directory DisplayURI",
+      "fileItemRange": [
+        "0xd725f20",
+        "0xd726160"
+      ]
+    }
+  }
 }

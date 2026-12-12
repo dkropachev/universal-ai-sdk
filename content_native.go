@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 )
 
 // ValidateContent checks the initialized native binding's content transport.
@@ -33,8 +34,16 @@ func (n *nativeAgent) checkContent(content []ContentBlock) error {
 			if n.config.Provider == Codex || n.config.Provider == Antigravity && !n.promptResources {
 				return ErrUnsupportedContent
 			}
-			if n.config.Provider == Claude && (block.Resource == nil || block.Resource.MediaType == "application/octet-stream") {
+			if block.Resource == nil || block.Resource.MediaType == "application/octet-stream" {
 				return ErrUnsupportedContent
+			}
+			if n.config.Provider == Antigravity {
+				scheme, _, _ := strings.Cut(block.Resource.URI, ":")
+				// The pinned mapper can replace embedded text with a file
+				// reference. Reject every file URI to preserve byte semantics.
+				if strings.EqualFold(scheme, "file") {
+					return ErrUnsupportedContent
+				}
 			}
 		case ContentResourceLink:
 			if n.config.Provider != Antigravity || block.ResourceLink == nil || block.ResourceLink.MediaType != "" {
@@ -88,6 +97,11 @@ func (n *nativeAgent) nativeInput(ctx context.Context, prompt string, content []
 					if err != nil {
 						return failed(errors.New("cannot prepare native image input"))
 					}
+					absoluteDirectory, err := filepath.Abs(directory)
+					if err != nil {
+						return failed(errors.New("cannot prepare native image input"))
+					}
+					directory = absoluteDirectory
 				}
 				path := filepath.Join(directory, strconv.Itoa(i))
 				if err := os.WriteFile(path, image.Data, 0600); err != nil {

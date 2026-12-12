@@ -88,6 +88,7 @@ func TestContentValidationAndRedactedErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = file.Close() })
 	if err = file.Truncate(MaxContentBytes + 1); err != nil {
 		t.Fatal(err)
 	}
@@ -136,6 +137,28 @@ func TestContentAcceptedMediaAndIndependentResourceCopies(t *testing.T) {
 	cancel()
 	if _, err := snapshotContent(ctx, "", input); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
+	}
+}
+
+func TestContentCustomBackendBinaryAndFileURI(t *testing.T) {
+	ctx, cancelTest := contentTestContext(t)
+	blocks := []ContentBlock{
+		{Type: ContentResource, Resource: &ResourceContent{URI: "urn:binary", MediaType: "application/octet-stream", Data: []byte{1, 2, 3}}},
+		{Type: ContentResource, Resource: &ResourceContent{URI: "FiLe:///identifying-file.txt", MediaType: "text/plain", Data: []byte("fixed version")}},
+	}
+	backend := contentBackend{backendFunc: func(_ context.Context, request Request, _ func(Event)) (Response, error) {
+		if len(request.Content) != 2 || !bytes.Equal(request.Content[0].Resource.Data, blocks[0].Resource.Data) || request.Content[1].Resource.URI != blocks[1].Resource.URI || !bytes.Equal(request.Content[1].Resource.Data, blocks[1].Resource.Data) {
+			return Response{}, errors.New("custom resource input changed")
+		}
+		return Response{Text: "custom resources"}, nil
+	}}
+	team, err := New(Options{Backend: backend, Agents: map[string]AgentConfig{"a": {Provider: Antigravity}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contentTestCleanup(t, cancelTest, team.Close)
+	if result, err := contentTestRunContent(t, ctx, team, "a", blocks...); err != nil || result.Text != "custom resources" {
+		t.Fatal("native restrictions applied to custom backend", err)
 	}
 }
 
