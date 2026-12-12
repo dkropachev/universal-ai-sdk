@@ -22,6 +22,12 @@ func validateNative(c AgentConfig) error {
 	return validateNativeOptions(c)
 }
 
+// This SDK-owned conflict is recognized by both public construction and native
+// initialization. Keep its category and safe diagnostic identical at each entry.
+func outputSchemaOwnershipError() error {
+	return &Error{Kind: ErrOwnershipConflict, Provider: Codex, Operation: "configure", message: "OutputSchema conflicts with Native.turn.outputSchema"}
+}
+
 // validateNativeOptions checks the remaining options after schema compilation.
 func validateNativeOptions(c AgentConfig) (err error) {
 	defer func() {
@@ -38,7 +44,7 @@ func validateNativeOptions(c AgentConfig) (err error) {
 			return ErrUnsupportedOutputSchema
 		}
 		if _, exists := nativeObject(c.Native, "turn")["outputSchema"]; c.Provider == Codex && exists {
-			return typed(ErrOwnershipConflict, "OutputSchema conflicts with Native.turn.outputSchema")
+			return outputSchemaOwnershipError()
 		}
 	}
 	allowed := map[Provider]map[string]bool{

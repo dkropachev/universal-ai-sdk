@@ -98,3 +98,93 @@ type secretNativeJSON struct{}
 func (secretNativeJSON) MarshalJSON() ([]byte, error) {
 	return nil, errors.New("secret-credential arbitrary marshal failure")
 }
+
+func TestNativeConstructorCategoryParity(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		config   AgentConfig
+		kind     ErrorKind
+		sentinel error
+	}{
+		{"schema ownership", AgentConfig{Provider: Codex, OutputSchema: map[string]any{"type": "object"}, Native: map[string]any{"turn": map[string]any{"outputSchema": map[string]any{"secret-credential": true}}}}, ErrOwnershipConflict, nil},
+		{"schema ownership arbitrary value", AgentConfig{Provider: Codex, OutputSchema: map[string]any{"type": "object"}, Native: map[string]any{"turn": map[string]any{"outputSchema": "secret-credential"}}}, ErrOwnershipConflict, nil},
+		{"invalid output schema", AgentConfig{Provider: Codex, OutputSchema: map[string]any{"type": "secret-credential"}}, ErrUnsupportedFeature, ErrInvalidOutputSchema},
+		{"unsupported output schema", AgentConfig{Provider: Antigravity, OutputSchema: map[string]any{"type": "object"}}, ErrUnsupportedFeature, ErrUnsupportedOutputSchema},
+		{"unknown provider", AgentConfig{Provider: "secret-credential"}, ErrUnsupportedFeature, nil},
+		{"invalid billing", AgentConfig{Provider: Codex, Billing: "secret-credential"}, ErrUnsupportedFeature, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, entry := range []string{"New", "Start"} {
+				t.Run(entry, func(t *testing.T) {
+					ctx, cancel := contentTestContext(t)
+					runtime := &SDKRuntime{}
+					var err error
+					if entry == "New" {
+						var team *Orchestrator
+						team, err = New(Options{Backend: runtime, Agents: map[string]AgentConfig{"secret-credential": tc.config}})
+						if team != nil {
+							contentTestCleanup(t, cancel, team.Close)
+						}
+					} else {
+						err = runtime.Start(ctx, Request{AgentID: "a", Agent: tc.config})
+					}
+					if !errors.Is(err, tc.kind) {
+						t.Fatalf("%s: %v", entry, err)
+					}
+					if tc.sentinel != nil && !errors.Is(err, tc.sentinel) {
+						t.Fatal("legacy matching lost", err)
+					}
+					var classified *Error
+					if !errors.As(err, &classified) || classified.Provider != safeProvider(tc.config.Provider) {
+						t.Fatal("safe context lost", err)
+					}
+					operation := "configure"
+					if entry == "Start" {
+						operation = "start"
+					}
+					if classified.Operation != operation {
+						t.Fatal("wrong context", err)
+					}
+					assertSafeErrorTree(t, err)
+				})
+			}
+		})
+	}
+	// The native constructor has its own trusted serialization diagnostic. Never
+	// preserve arbitrary marshal errors merely because they arose during New.
+	team, err := New(Options{Backend: &SDKRuntime{}, Agents: map[string]AgentConfig{"secret-credential": {Provider: Claude, Native: map[string]any{"plugins": secretNativeJSON{}}}}})
+	if team != nil {
+		_, cancel := contentTestContext(t)
+		contentTestCleanup(t, cancel, team.Close)
+	}
+	if !errors.Is(err, ErrUnsupportedFeature) || !strings.Contains(err.Error(), "JSON-serializable") {
+		t.Fatal(err)
+	}
+	assertSafeErrorTree(t, err)
+	// Positive native construction remains pure; either schema surface alone is
+	// valid. Required custom Backend compatibility and its own errors are intact.
+	for _, config := range []AgentConfig{
+		{Provider: Codex, OutputSchema: map[string]any{"type": "object"}},
+		{Provider: Codex, Native: map[string]any{"turn": map[string]any{"outputSchema": map[string]any{"type": "object"}}}},
+	} {
+		_, cancel := contentTestContext(t)
+		team, err := New(Options{Backend: &SDKRuntime{}, Agents: map[string]AgentConfig{"a": config}})
+		if team != nil {
+			contentTestCleanup(t, cancel, team.Close)
+		}
+		if err != nil {
+			t.Fatal("valid constructor rejected", err)
+		}
+	}
+	customErr := errors.New("custom backend error remains owned by the backend")
+	backend := &lifecycleBackend{backendFunc: func(context.Context, Request, func(Event)) (Response, error) { return Response{}, nil }, start: func(context.Context, Request) error { return customErr }}
+	ctx, cancel := contentTestContext(t)
+	team, err = New(Options{Backend: backend, Agents: map[string]AgentConfig{"a": {Provider: Codex}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	contentTestCleanup(t, cancel, team.Close)
+	if _, err := team.Start(ctx, "a"); err != customErr {
+		t.Fatal("custom error was reclassified", err)
+	}
+}

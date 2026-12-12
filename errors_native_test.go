@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -217,5 +219,101 @@ func TestClaudeHeadlessLoginRejectionGuidance(t *testing.T) {
 			}
 			assertSafeErrorTree(t, err)
 		})
+	}
+}
+
+func TestClaudeStructuredStatusAndExitBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		status string
+		kind   ErrorKind
+	}{
+		{"authenticated", ""}, {"logged_out", ErrAuthenticationRequired},
+		{"expired", ErrUnavailable}, {"logged_out_other_exit", ErrUnavailable}, {"logged_in_nonzero", ErrUnavailable},
+		{"missing_status", ErrProtocolFailure}, {"malformed_status", ErrProtocolFailure}, {"logged_out_zero", ErrProtocolFailure},
+		{"missing_status_nonzero", ErrUnavailable}, {"malformed_status_nonzero", ErrUnavailable}, {"invalid_status_type", ErrUnavailable},
+		{"logged_in_api", ErrOwnershipConflict},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			r := fixtureRuntime(t, Claude, "FIXTURE_AUTH="+tc.status)
+			cleanupFixtureAgent(t, r, "a")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err := r.Start(ctx, Request{AgentID: "a", Agent: AgentConfig{Provider: Claude}})
+			if tc.kind == "" {
+				if err != nil {
+					t.Fatal("authenticated start failed", err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.kind) {
+				t.Fatalf("status boundary: got %v, want %v", err, tc.kind)
+			}
+			if tc.kind != ErrAuthenticationRequired && errors.Is(err, ErrAuthenticationRequired) {
+				t.Fatal("unproven authentication classification", err)
+			}
+			var classified *Error
+			if !errors.As(err, &classified) || classified.Provider != Claude || classified.Operation != "start" {
+				t.Fatal("missing safe status context", err)
+			}
+			assertSafeErrorTree(t, err)
+		})
+	}
+}
+
+func TestClaudeStatusCancellationPrecedesStructuredOutput(t *testing.T) {
+	for _, operation := range []string{"start", "login"} {
+		for _, mode := range []string{"cancel", "deadline"} {
+			t.Run(operation+"/"+mode, func(t *testing.T) {
+				outer, stop := context.WithTimeout(context.Background(), 10*time.Second)
+				defer stop()
+				ready := filepath.Join(t.TempDir(), "auth-ready")
+				r := fixtureRuntime(t, Claude, "FIXTURE_AUTH=status_hang", "FIXTURE_AUTH_READY="+ready)
+				cleanupFixtureAgent(t, r, "a")
+				ctx, cancel := context.WithCancel(outer)
+				want := error(context.Canceled)
+				if mode == "deadline" {
+					cancel()
+					ctx, cancel = context.WithTimeout(outer, 2*time.Second)
+					want = context.DeadlineExceeded
+				}
+				defer cancel()
+				done := make(chan error, 1)
+				go func() {
+					if operation == "start" {
+						done <- r.Start(ctx, Request{AgentID: "a", Agent: AgentConfig{Provider: Claude}})
+					} else {
+						done <- r.Login(ctx, Claude, LoginOptions{Mode: LoginHeadless})
+					}
+				}()
+				// The fixture writes valid loggedIn:false before hanging. Require that
+				// precise partial-output stimulus before cancellation/deadline completes.
+				ticker := time.NewTicker(5 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					if _, err := os.Stat(ready); err == nil {
+						break
+					}
+					select {
+					case err := <-done:
+						t.Fatal("probe ended before structured status readiness", err)
+					case <-ticker.C:
+					case <-outer.Done():
+						t.Fatal("auth readiness exceeded local deadline", outer.Err())
+					}
+				}
+				if mode == "cancel" {
+					cancel()
+				}
+				select {
+				case err := <-done:
+					if !errors.Is(err, want) || !errors.Is(err, ErrInterrupted) || errors.Is(err, ErrAuthenticationRequired) || errors.Is(err, ErrUnavailable) {
+						t.Fatal("cancellation did not take priority", err)
+					}
+					assertSafeErrorTree(t, err)
+				case <-outer.Done():
+					t.Fatal("canceled auth status did not complete", outer.Err())
+				}
+			})
+		}
 	}
 }

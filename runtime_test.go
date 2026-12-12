@@ -42,9 +42,45 @@ func TestNativeFixture(t *testing.T) {
 			fmt.Fprintln(os.Stderr, "secret-credential-do-not-log")
 			os.Exit(1)
 		}
-		if os.Getenv("FIXTURE_AUTH") == "logged_out" {
+		switch os.Getenv("FIXTURE_AUTH") {
+		case "logged_out":
+			fmt.Println(`{"loggedIn":false}`)
+			os.Exit(1)
+		case "logged_out_zero":
 			fmt.Println(`{"loggedIn":false}`)
 			return
+		case "logged_out_other_exit":
+			fmt.Println(`{"loggedIn":false,"secret":"secret-credential"}`)
+			os.Exit(2)
+		case "logged_in_nonzero":
+			fmt.Println(`{"loggedIn":true,"secret":"secret-credential"}`)
+			os.Exit(1)
+		case "logged_in_api":
+			fmt.Println(`{"loggedIn":true,"authMethod":"api_key"}`)
+			return
+		case "missing_status":
+			fmt.Println(`{"secret":"secret-credential"}`)
+			return
+		case "missing_status_nonzero":
+			fmt.Println(`{"secret":"secret-credential"}`)
+			os.Exit(1)
+		case "malformed_status":
+			fmt.Println(`not-json secret-credential`)
+			return
+		case "malformed_status_nonzero":
+			fmt.Println(`not-json secret-credential`)
+			os.Exit(1)
+		case "invalid_status_type":
+			fmt.Println(`{"loggedIn":"secret-credential"}`)
+			os.Exit(1)
+		case "status_hang":
+			fmt.Println(`{"loggedIn":false,"secret":"secret-credential"}`)
+			if path := os.Getenv("FIXTURE_AUTH_READY"); path != "" {
+				if os.WriteFile(path, nil, 0600) != nil {
+					os.Exit(9)
+				}
+			}
+			time.Sleep(time.Hour)
 		}
 		fmt.Println(`{"loggedIn":true,"authMethod":"oauth_token"}`)
 		return

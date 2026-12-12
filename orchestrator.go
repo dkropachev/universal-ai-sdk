@@ -111,29 +111,42 @@ func New(options Options) (*Orchestrator, error) {
 	o := &Orchestrator{configs: make(map[string]AgentConfig), outputs: make(map[string]*outputValidator), backend: options.Backend,
 		work: newWorkload(options.QueueCapacity, options.Concurrency, options.ProviderConcurrency), prices: clone(options.Prices), ledger: options.Ledger,
 		onEvent: options.OnEvent, runID: newID(), controllers: make(map[string]*controller), wrappers: make(map[string]*controller), closeDone: make(chan struct{})}
+	_, nativeBackend := options.Backend.(*SDKRuntime)
 	for name, config := range options.Agents {
 		if strings.TrimSpace(name) == "" {
 			return nil, errors.New("agent name cannot be empty")
 		}
 		output, err := compileOutputSchema(config.OutputSchema)
 		if err != nil {
+			if nativeBackend {
+				return nil, outputSchemaConfigurationError(config.Provider)
+			}
 			return nil, fmt.Errorf("agent %s: %w", name, err)
 		}
 		if output != nil {
 			config.OutputSchema = output.document
 		}
 		if _, err := json.Marshal(config); err != nil {
+			if nativeBackend {
+				return nil, nativeFailure(config.Provider, "configure", typed(ErrUnsupportedFeature, "agent configuration must be JSON-serializable"))
+			}
 			return nil, fmt.Errorf("agent %s: configuration must be JSON-serializable: %w", name, err)
 		}
 		if config.Provider != Claude && config.Provider != Codex && config.Provider != Antigravity {
+			if nativeBackend {
+				return nil, nativeFailure(config.Provider, "configure", typed(ErrUnsupportedFeature, "unsupported native provider"))
+			}
 			return nil, fmt.Errorf("agent %s: unknown provider %q", name, config.Provider)
 		}
 		if config.OutputSchema != nil {
 			if _, exists := nativeObject(config.Native, "turn")["outputSchema"]; config.Provider == Codex && exists {
+				if nativeBackend {
+					return nil, outputSchemaOwnershipError()
+				}
 				return nil, fmt.Errorf("agent %s: OutputSchema conflicts with Native.turn.outputSchema", name)
 			}
-			if _, native := options.Backend.(*SDKRuntime); native && config.Provider == Antigravity {
-				return nil, fmt.Errorf("agent %s: %w", name, ErrUnsupportedOutputSchema)
+			if nativeBackend && config.Provider == Antigravity {
+				return nil, nativeFailure(config.Provider, "configure", ErrUnsupportedOutputSchema)
 			}
 		}
 		if config.Billing == "" {
@@ -144,6 +157,9 @@ func New(options Options) (*Orchestrator, error) {
 			}
 		}
 		if config.Billing != API && config.Billing != Subscription && config.Billing != UnknownBilling {
+			if nativeBackend {
+				return nil, nativeFailure(config.Provider, "configure", typed(ErrUnsupportedFeature, "unsupported billing mode"))
+			}
 			return nil, fmt.Errorf("agent %s: invalid billing mode", name)
 		}
 		seen := make(map[string]bool)

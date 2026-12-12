@@ -152,7 +152,7 @@ func (r *SDKRuntime) Start(ctx context.Context, request Request) (err error) {
 	}
 	output, err := compileOutputSchema(request.Agent.OutputSchema)
 	if err != nil {
-		return &Error{Kind: ErrUnsupportedFeature, message: "invalid output schema; provide a locally valid self-contained OutputSchema", cause: ErrInvalidOutputSchema}
+		return outputSchemaConfigurationError(request.Agent.Provider)
 	}
 	if output != nil {
 		request.Agent.OutputSchema = output.document
@@ -340,23 +340,46 @@ func nativeAuthStatus(ctx context.Context, path string, p Provider, env []string
 	cmd.Env = env
 	cmd.Stderr = io.Discard
 	output, err := cmd.Output()
-	if err != nil {
-		return errors.Join(typed(ErrUnavailable, "native login status unavailable; inspect the native application locally"), statusCtx.Err())
+	// A canceled probe never establishes authentication state, even if the
+	// native process wrote a valid status before it was interrupted.
+	if statusCtx.Err() != nil {
+		return statusCtx.Err()
 	}
 	if p == Claude {
+		// Pinned auth status exits 0 when logged in and 1 when logged out.
+		// Other process failures cannot establish authentication from stdout.
+		exitCode := 0
+		if err != nil {
+			var exited *exec.ExitError
+			if !errors.As(err, &exited) || exited.ExitCode() != 1 {
+				return typed(ErrUnavailable, "native login status unavailable; inspect the native application locally")
+			}
+			exitCode = 1
+		}
 		var status struct {
 			LoggedIn   *bool  `json:"loggedIn"`
 			AuthMethod string `json:"authMethod"`
 		}
 		if json.Unmarshal(output, &status) != nil || status.LoggedIn == nil {
+			if err != nil {
+				return typed(ErrUnavailable, "native login status unavailable; inspect the native application locally")
+			}
 			return typed(ErrProtocolFailure, "invalid native authentication status")
 		}
-		if !*status.LoggedIn {
+		if !*status.LoggedIn && exitCode == 1 {
 			return typed(ErrAuthenticationRequired, "Claude login unavailable or expired; run SDKRuntime.Login or explicitly provision CLAUDE_CODE_OAUTH_TOKEN")
+		}
+		if err != nil {
+			return typed(ErrUnavailable, "native login status unavailable; inspect the native application locally")
+		}
+		if !*status.LoggedIn {
+			return typed(ErrProtocolFailure, "native authentication status and exit code disagree")
 		}
 		if billing == Subscription && (status.AuthMethod == "api_key" || status.AuthMethod == "apiKey") {
 			return typed(ErrOwnershipConflict, "cached API authentication conflicts with subscription billing")
 		}
+	} else if err != nil {
+		return typed(ErrUnavailable, "native login status unavailable; inspect the native application locally")
 	}
 	return nil
 }
