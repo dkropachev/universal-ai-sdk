@@ -77,6 +77,12 @@ func (r *nativeRouter) claude(f wireFrame) ([]NativeChildEvent, bool, bool, erro
 		}
 		r.root = envelope.Session
 	}
+	// Main results must retain the collector's fail-closed conversation check.
+	// Child/unrelated frames can be filtered, but silently swallowing a malformed
+	// main terminal would leave the active turn waiting for another result.
+	if envelope.Type == "result" && envelope.Parent == nil && (envelope.Session == "" || r.root != "" && envelope.Session != r.root) {
+		return nil, false, false, typed(ErrProtocolFailure, "Claude result conversation mismatch")
+	}
 	if r.root == "" || envelope.Session != r.root {
 		return nil, true, false, nil
 	}
@@ -208,7 +214,9 @@ func (r *nativeRouter) claude(f wireFrame) ([]NativeChildEvent, bool, bool, erro
 			r.applyState(c, childState(*p.Patch.Status))
 		}
 	case "task_notification":
-		if len(p.Usage) > 0 && !c.value.Terminal {
+		// A same-run task_updated may establish terminal state before its
+		// notification bookend supplies the final cumulative counters.
+		if len(p.Usage) > 0 {
 			c.value.Usage = NativeChildUsage{Scope: "run", TotalTokens: counter(object(p.Usage), "total_tokens"), ToolUses: counter(object(p.Usage), "tool_uses"), DurationMS: counter(object(p.Usage), "duration_ms")}
 		}
 		r.applyState(c, childState(p.Status))

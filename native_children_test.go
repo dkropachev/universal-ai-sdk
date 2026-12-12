@@ -41,7 +41,8 @@ func fixtureNativeChildren(p Provider, prompt, root, turn, endpoint, token strin
 	}
 	if prompt == "native-children-followup" {
 		if p == Claude {
-			task("task_notification", map[string]any{"status": "completed", "summary": "private-summary-sentinel", "usage": map[string]any{"total_tokens": 3, "tool_uses": 1, "duration_ms": 5}})
+			task("task_updated", map[string]any{"patch": map[string]any{"status": "completed"}})
+			task("task_notification", map[string]any{"status": "completed", "summary": "private-summary-sentinel", "usage": map[string]any{"total_tokens": 10, "tool_uses": 2, "duration_ms": 9}})
 		} else {
 			notify("item/completed", map[string]any{"threadId": root, "turnId": "turn-1", "item": map[string]any{"type": "subAgentActivity", "agentThreadId": child, "kind": "completed"}})
 			notify("turn/completed", map[string]any{"threadId": child, "turn": map[string]any{"id": "private-child-turn", "status": "completed"}})
@@ -198,7 +199,9 @@ func TestNativeChildrenBetweenTurns(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			terminal := receiveChild(t, ctx, events, func(c NativeChild) bool { return c.Terminal })
+			terminal := receiveChild(t, ctx, events, func(c NativeChild) bool {
+				return c.Terminal && (p != Claude || c.Usage.TotalTokens != nil && *c.Usage.TotalTokens == 10)
+			})
 			if terminal.TaskID != result.TaskID || terminal.TaskID == secondResult.TaskID || terminal.ChildID != child.ChildID || terminal.State != NativeChildCompleted {
 				t.Fatalf("late terminal: %+v", terminal)
 			}

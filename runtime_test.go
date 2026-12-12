@@ -155,6 +155,9 @@ func TestNativeFixture(t *testing.T) {
 			prompt := fixtureContentText(p, message.Content)
 			turns++
 			send(map[string]any{"type": "system", "subtype": "init", "session_id": session})
+			if fixtureClaudeTerminalCases(prompt, session, send) {
+				continue
+			}
 			if fixtureNativeChildren(p, prompt, session, "", endpoint, token, send) {
 				continue
 			}
