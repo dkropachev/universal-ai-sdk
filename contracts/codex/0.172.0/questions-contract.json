@@ -30,6 +30,7 @@
     "method": "serverRequest/resolved",
     "requestId": "int64 or string; type distinguishes numeric and string IDs",
     "behavior": "Cancel matching callback on receipt; ignore unknown IDs; turn and other callbacks remain active",
-    "scopeLimit": "Pinned normal round-trip resolves after the client answer; no independent active-turn single-client withdrawal trigger is established here"
+    "scopeLimit": "Pinned normal round-trip resolves after the client answer; no independent active-turn single-client withdrawal trigger is established here",
+    "writeBoundary": "Callback context rechecked after writer acquisition immediately before calling OS write; reply skipped if canceled at that check. Later cancellation can race with the write and cannot retract it once started."
   }
 }

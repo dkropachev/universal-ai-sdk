@@ -29,7 +29,7 @@
     "cancel": "SDK maps whole-request cancellation to deny; native unanswered annotations are unsupported by this adapter",
     "nativeUnansweredAnnotations": "AskUserQuestionOutput.annotations[question].unanswered: skipped | replied_in_chat | dismissed; absent from AskUserQuestionInput; unsupported by this adapter"
   },
-  "withdrawal": "control_cancel_request.request_id aborts pending callback; late response ignored",
+  "withdrawal": "control_cancel_request.request_id aborts pending callback; context rechecked after writer acquisition immediately before calling OS write; reply skipped if canceled at that check. Later cancellation can race with the write and cannot retract it once started.",
   "unsupported": [
     "duplicate question text",
     "duplicate option labels",

@@ -113,7 +113,11 @@ func (c *connection) failure() error {
 	}
 	return errors.New("native connection lost; start a new agent explicitly")
 }
-func (c *connection) send(value any) error {
+func (c *connection) send(value any) error { return c.sendContext(c.ctx, value) }
+
+// Request-scoped replies can wait behind another writer. Check their context
+// under the writer lock immediately before starting the irreversible OS write.
+func (c *connection) sendContext(ctx context.Context, value any) error {
 	data, err := json.Marshal(value)
 	if err != nil {
 		return errors.New("cannot encode native protocol frame")
@@ -123,6 +127,9 @@ func (c *connection) send(value any) error {
 	defer c.writeMu.Unlock()
 	if c.ctx.Err() != nil {
 		return c.failure()
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	_, err = c.stdin.Write(data)
 	if err != nil {
@@ -375,7 +382,7 @@ func (c *connection) callback(id string, f wireFrame) {
 			}
 			reply = map[string]any{"type": "control_response", "response": response}
 		}
-		_ = c.send(reply)
+		_ = c.sendContext(ctx, reply)
 	}()
 }
 

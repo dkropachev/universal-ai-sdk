@@ -595,3 +595,119 @@ func TestCodexResolvedQuestionCancelsOnlyMatchingRequest(t *testing.T) {
 		})
 	}
 }
+
+// MarshalJSON runs after the callback handler has returned its validated reply.
+// With the writer lock held by the test, readiness is an observable barrier:
+// the reply is prepared for transport but cannot have started a write.
+type preparedQuestionReply struct {
+	value    any
+	prepared chan<- struct{}
+}
+
+func (r preparedQuestionReply) MarshalJSON() ([]byte, error) {
+	data, err := json.Marshal(r.value)
+	if err != nil {
+		return nil, err
+	}
+	r.prepared <- struct{}{}
+	return data, nil
+}
+
+func TestCanceledQuestionReplyQueuedBehindWriter(t *testing.T) {
+	for _, test := range []struct {
+		provider Provider
+		cancel   string
+	}{{Codex, "request-resolution"}, {Codex, "message-completion"}, {Claude, "native-withdrawal"}, {Claude, "message-completion"}} {
+		t.Run(string(test.provider)+"/"+test.cancel, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			message, cancelMessage := context.WithCancel(ctx)
+			defer cancelMessage()
+			var calls atomic.Int32
+			tools := &toolEndpoint{config: AgentConfig{Provider: test.provider, OnQuestion: func(ctx context.Context, r QuestionRequest) (QuestionResponse, error) {
+				calls.Add(1)
+				return nativeQuestionAnswer(ctx, r)
+			}}}
+			tools.begin(message, func(Event) {})
+			defer tools.end()
+			native := &nativeAgent{config: AgentConfig{Provider: test.provider}, tools: tools, conversation: "thread"}
+			request := wireFrame{Type: "control_request", RequestID: "question-request", Request: json.RawMessage(`{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"header":"Language","question":"Pick","multiSelect":false,"options":[{"label":"Go","description":"Compiled"},{"label":"Rust","description":"Safe"}]}]}}`)}
+			key := request.RequestID
+			if test.provider == Codex {
+				scope := native.beginQuestionTurn(message)
+				scope.turn = "turn"
+				close(scope.ready)
+				defer native.endQuestionTurn(scope)
+				request = wireFrame{ID: json.RawMessage(`"question-request"`), Method: "item/tool/requestUserInput", Params: json.RawMessage(`{"threadId":"thread","turnId":"turn","itemId":"item","isBlocking":true,"questions":[{"id":"q","header":"Free","question":"Input"}]}`)}
+				key, _ = rpcIDKey(request.ID)
+			}
+			writes := make(chan []byte, 2)
+			prepared := make(chan struct{}, 1)
+			conn := &connection{ctx: ctx, rpc: test.provider == Codex, callbacks: make(map[string]context.CancelFunc), stdin: questionReplyWriter{writes}}
+			conn.handler = func(parent context.Context, f wireFrame) (any, error) {
+				value, err := native.callback(parent, f)
+				if err != nil {
+					return nil, err
+				}
+				return preparedQuestionReply{value: value, prepared: prepared}, nil
+			}
+			conn.beginMessageCallbacks(message)
+			defer conn.endMessageCallbacks(message)
+			conn.writeMu.Lock()
+			var unlockOnce sync.Once
+			unlock := func() { unlockOnce.Do(func() { conn.writeMu.Unlock() }) }
+			defer unlock()
+			conn.callback(key, request)
+			select {
+			case <-prepared:
+			case <-ctx.Done():
+				t.Fatal("question reply not prepared", ctx.Err())
+			}
+			if calls.Load() != 1 {
+				t.Fatal("question handler did not return", calls.Load())
+			}
+			// The existing native reader fixtures exercise signal -> cancelCallback.
+			// Here cancellation is forced only after its validated reply is queued.
+			if test.cancel == "message-completion" {
+				cancelMessage()
+			} else {
+				conn.cancelCallback(key)
+			}
+			unlock()
+			tick := time.NewTicker(time.Millisecond)
+			defer tick.Stop()
+			for {
+				conn.mu.Lock()
+				pending := len(conn.callbacks)
+				conn.mu.Unlock()
+				if pending == 0 {
+					break
+				}
+				select {
+				case <-ctx.Done():
+					t.Fatal("queued reply did not finish", ctx.Err())
+				case <-tick.C:
+				}
+			}
+			select {
+			case data := <-writes:
+				t.Fatalf("canceled queued reply started a write: %s", data)
+			default:
+			}
+			if ctx.Err() != nil || conn.err != nil {
+				t.Fatal("skipped callback poisoned connection", ctx.Err(), conn.err)
+			}
+			if err := conn.send(map[string]any{"stillHealthy": true}); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case data := <-writes:
+				if !strings.Contains(string(data), `"stillHealthy":true`) {
+					t.Fatal(string(data))
+				}
+			case <-ctx.Done():
+				t.Fatal("connection control write failed", ctx.Err())
+			}
+		})
+	}
+}
