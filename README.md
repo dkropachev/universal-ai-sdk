@@ -427,13 +427,18 @@ Attachment is exclusive across collaborations and rejects busy or closed agents
 before collaboration work runs. Unrelated `Message`, content and attributed
 submissions fail with `ErrAgentLeased` even if the labels match. These lease
 conflicts match `ErrOwnershipConflict`; output and work-limit errors match
-`ErrBackpressure`. `Detach(alias)` cancels that participant's unfinished work and
-releases the lease; subsequent ordinary messages still serialize behind earlier
-accepted native work. Reattachment requires an idle instance. Use the same alias
-with a replacement agent to preserve participant identity while prior snapshots
-retain the old instance ID. External `Agent.Close()` cancels affected work and
+`ErrBackpressure`. `Detach(alias)` returns `ErrAgentBusy` while that participant
+has unfinished admitted work, leaving its work and lease unchanged. After normal
+settlement, successful detachment releases the lease without interrupting the
+native conversation, and the borrowed agent can accept ordinary follow-ups.
+Reattachment requires an idle instance. Use the same alias with a replacement
+agent to preserve participant identity while prior snapshots retain the old
+instance ID. External `Agent.Close()` cancels affected work and
 releases its attachment. Collaboration detachment and closure never close a
-borrowed agent. Retain and explicitly close caller-owned agents after use.
+borrowed agent. Shutdown and external agent closure still cancel unfinished
+work. Native cancellation or failure can leave a conversation lost; detachment
+does not repair it or replay work. Retain and explicitly close caller-owned
+agents after use.
 
 Attachment adds no tools to running agents. Configure tools before startup; this
 engine provides no public peer-send API or public pattern composition.

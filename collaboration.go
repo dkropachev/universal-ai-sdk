@@ -14,7 +14,7 @@ import (
 var (
 	// ErrAgentLeased rejects unrelated submissions and competing attachments.
 	ErrAgentLeased = typed(ErrOwnershipConflict, "agent is exclusively leased by a collaboration")
-	// ErrAgentBusy rejects attachment until earlier ordinary work has completed.
+	// ErrAgentBusy rejects attachment or detachment while work is unfinished.
 	ErrAgentBusy = typed(ErrOwnershipConflict, "agent has unfinished work")
 	// ErrCollaborationOverflow means a bounded SDK output could not accept data.
 	ErrCollaborationOverflow = typed(ErrBackpressure, "collaboration output overflow")
@@ -228,27 +228,28 @@ func (h *Collaboration) Attach(participant string, agent *Agent) error {
 	return nil
 }
 
-// Detach cancels that participant's unfinished work and releases its lease.
-// Previously accepted native work still serializes with subsequent messages.
-// Reattachment requires the agent to become idle. The borrowed Agent stays open.
+// Detach releases an idle participant's lease without interrupting its native
+// conversation. Unfinished admitted work returns ErrAgentBusy before changing
+// work or ownership. Wait for normal settlement before retrying. The borrowed
+// Agent stays open; earlier explicit cancellation/failure is not repaired.
 func (h *Collaboration) Detach(participant string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if _, ok := h.leases[participant]; !ok {
 		return fmt.Errorf("unknown participant %q", participant)
 	}
-	h.detachLocked(participant)
+	for _, w := range h.work {
+		if w.row.Participant == participant && w.row.Outcome == nil {
+			return ErrAgentBusy
+		}
+	}
+	h.releaseLocked(participant)
 	return nil
 }
-func (h *Collaboration) detachLocked(participant string) {
+func (h *Collaboration) releaseLocked(participant string) {
 	lease := h.leases[participant]
 	if lease == nil {
 		return
-	}
-	for _, w := range h.work {
-		if w.row.Participant == participant && w.row.Outcome == nil {
-			w.cancel()
-		}
 	}
 	c := lease.agent.c
 	c.mu.Lock()
@@ -263,7 +264,14 @@ func (h *Collaboration) externalClose(participant string, lease *collaborationLe
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.leases[participant] == lease {
-		h.detachLocked(participant)
+		// External agent closure is already destructive. Cancel affected work
+		// and release the stale attachment independently of public Detach.
+		for _, w := range h.work {
+			if w.row.Participant == participant && w.row.Outcome == nil {
+				w.cancel()
+			}
+		}
+		h.releaseLocked(participant)
 	}
 }
 func (h *Collaboration) signal() {
@@ -307,7 +315,7 @@ func (h *Collaboration) loop(ctx context.Context) {
 		}
 		if !h.accepting && h.active == 0 {
 			for alias := range h.leases {
-				h.detachLocked(alias)
+				h.releaseLocked(alias)
 			}
 			h.finished = true
 			close(h.admissions)

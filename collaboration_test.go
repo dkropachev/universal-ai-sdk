@@ -367,8 +367,8 @@ func TestCollaborationExclusiveLeaseAndDetach(t *testing.T) {
 		t.Fatal(err)
 	}
 }
-func TestCollaborationExternalCloseAndDetachRunning(t *testing.T) {
-	for _, mode := range []string{"external", "detach"} {
+func TestCollaborationExternalCloseAndShutdownRunning(t *testing.T) {
+	for _, mode := range []string{"external", "shutdown"} {
 		t.Run(mode, func(t *testing.T) {
 			started := make(chan struct{}, 1)
 			_, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
@@ -389,7 +389,7 @@ func TestCollaborationExternalCloseAndDetachRunning(t *testing.T) {
 				go func() { _ = a.Close(); close(done) }()
 				collabDone(t, done)
 			} else {
-				if err := h.Detach("p"); err != nil {
+				if err := collabClose(t, h); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -1154,6 +1154,78 @@ func TestCollaborationCancelledQueueDequeueRaces(t *testing.T) {
 		}
 		if err := collabClose(t, h); err != nil {
 			t.Fatal(err)
+		}
+		runtime.KeepAlive(a)
+	}
+}
+
+func TestCollaborationAdmissionRacesIdleDetach(t *testing.T) {
+	for iteration := 0; iteration < 40; iteration++ {
+		started, cancelled := make(chan struct{}, 1), make(chan struct{}, 1)
+		release := make(chan struct{})
+		var calls atomic.Int32
+		o, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
+			calls.Add(1)
+			started <- struct{}{}
+			select {
+			case <-release:
+				return Response{Text: "intact", Accounting: testAccounting()}, nil
+			case <-ctx.Done():
+				cancelled <- struct{}{}
+				return Response{Text: "partial", Accounting: testAccounting()}, ctx.Err()
+			}
+		}))
+		input := make(chan Work, 1)
+		h := newCollaborationTest(t, CollaborationOptions{Work: input, WorkTimeout: time.Second})
+		attachTest(t, h, "p", a)
+		start := make(chan struct{})
+		detached := make(chan error, 1)
+		submitted := make(chan struct{}, 1)
+		go func() { <-start; input <- Work{ID: "racing", Goal: "work", Assignee: "p"}; submitted <- struct{}{} }()
+		go func() { <-start; detached <- h.Detach("p") }()
+		close(start)
+		detachErr := collabReceive(t, detached)
+		collabReceive(t, submitted)
+		receipt := collabReceive(t, h.Admissions())
+		if detachErr == nil {
+			if receipt.Admitted || receipt.Err == nil || len(h.Snapshot().Work) != 0 || calls.Load() != 0 {
+				t.Fatal("detached participant admitted work", receipt)
+			}
+			close(release)
+		} else {
+			if !errors.Is(detachErr, ErrAgentBusy) || !receipt.Admitted {
+				t.Fatal("admission/detachment boundary inconsistent", detachErr, receipt)
+			}
+			snapshot := h.Snapshot()
+			if len(snapshot.Participants) != 1 || len(snapshot.Work) != 1 || snapshot.Work[0].Outcome != nil {
+				t.Fatal("busy detach changed state", snapshot)
+			}
+			if _, err := a.Message(context.Background(), "unrelated"); !errors.Is(err, ErrAgentLeased) {
+				t.Fatal("busy detach released ownership", err)
+			}
+			collabReceive(t, started)
+			select {
+			case <-cancelled:
+				t.Fatal("busy detach cancelled admitted work")
+			default:
+			}
+			close(release)
+			outcome := collabReceive(t, h.Outcomes())
+			if outcome.State != "completed" || outcome.Outcome.Result.Text != "intact" || outcome.Outcome.Result.Cost.EstimatedUSD == nil {
+				t.Fatal(outcome)
+			}
+			if err := h.Detach("p"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		close(input)
+		collabDone(t, h.Done())
+		count := 0
+		if receipt.Admitted {
+			count = 1
+		}
+		if len(o.Ledger().Entries()) != count || len(a.Results()) != count || len(h.Snapshot().Participants) != 0 || a.Status().Closed {
+			t.Fatal("detachment ownership/accounting mismatch")
 		}
 		runtime.KeepAlive(a)
 	}
