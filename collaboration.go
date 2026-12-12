@@ -56,6 +56,8 @@ type CollaborationOptions struct {
 	OutcomeCapacity   int
 	EventCapacity     int
 	WorkTimeout       time.Duration
+	// Peers optionally enables host-reviewed peer routing.
+	Peers *PeerOptions
 }
 
 // WorkAdmission is the separate admission receipt. Rejected proposals have Err
@@ -100,6 +102,7 @@ type CollaborationSnapshot struct {
 	Err          error
 	Participants []CollaborationParticipant
 	Work         []CollaborationWork
+	Peers        *PeerSnapshot
 }
 
 type collaborationLease struct {
@@ -111,8 +114,11 @@ type collaborationLease struct {
 	revision uint64
 }
 type collaborationWork struct {
-	row    CollaborationWork
-	cancel context.CancelFunc
+	row          CollaborationWork
+	cancel       context.CancelFunc
+	routeContext context.Context
+	routeCancel  context.CancelFunc
+	peerActive   int
 }
 
 // Collaboration borrows agents exclusively without closing them. All outputs
@@ -134,6 +140,7 @@ type Collaboration struct {
 	byID               map[string]*collaborationWork
 	active             int
 	membershipRevision uint64
+	peers              *collaborationPeers
 	wake               chan struct{}
 	admissions         chan WorkAdmission
 	outcomes           chan WorkOutcome
@@ -169,7 +176,11 @@ func NewCollaboration(ctx context.Context, options CollaborationOptions) (*Colla
 	if options.WorkTimeout == 0 {
 		options.WorkTimeout = 5 * time.Minute
 	}
-	h := &Collaboration{context: ctx, id: newID(), options: options, accepting: true, leases: make(map[string]*collaborationLease), byID: make(map[string]*collaborationWork), wake: make(chan struct{}, 1), admissions: make(chan WorkAdmission, options.AdmissionCapacity), outcomes: make(chan WorkOutcome, options.OutcomeCapacity), events: make(chan Event, options.EventCapacity), done: make(chan struct{})}
+	peers, err := newCollaborationPeers(options.Peers, options.WorkTimeout)
+	if err != nil {
+		return nil, err
+	}
+	h := &Collaboration{peers: peers, context: ctx, id: newID(), options: options, accepting: true, leases: make(map[string]*collaborationLease), byID: make(map[string]*collaborationWork), wake: make(chan struct{}, 1), admissions: make(chan WorkAdmission, options.AdmissionCapacity), outcomes: make(chan WorkOutcome, options.OutcomeCapacity), events: make(chan Event, options.EventCapacity), done: make(chan struct{})}
 	go h.loop(ctx)
 	return h, nil
 }
@@ -258,6 +269,9 @@ func (h *Collaboration) Detach(participant string) error {
 			return ErrAgentBusy
 		}
 	}
+	if h.peerBusyLocked(participant) {
+		return ErrAgentBusy
+	}
 	h.releaseLocked(participant)
 	return nil
 }
@@ -276,6 +290,7 @@ func (h *Collaboration) releaseLocked(participant string) {
 	lease.cancel()
 	close(lease.stop)
 	delete(h.leases, participant)
+	h.membershipRevision++
 }
 func (h *Collaboration) externalClose(participant string, lease *collaborationLease) {
 	h.mu.Lock()
@@ -298,6 +313,7 @@ func (h *Collaboration) signal() {
 	}
 }
 func (h *Collaboration) stopLocked(err error) {
+	h.peerStopLocked()
 	for _, lease := range h.leases {
 		lease.cancel()
 	}
@@ -308,6 +324,9 @@ func (h *Collaboration) stopLocked(err error) {
 	for _, w := range h.work {
 		if w.row.Outcome == nil {
 			w.cancel()
+		}
+		if w.routeCancel != nil {
+			w.routeCancel()
 		}
 	}
 	h.signal()
@@ -328,12 +347,16 @@ func (h *Collaboration) Close() error {
 
 func (h *Collaboration) loop(ctx context.Context) {
 	work, control := h.options.Work, h.options.Control
+	var decisions <-chan PeerDecision
+	if h.peers != nil {
+		decisions = h.peers.options.Decisions
+	}
 	for {
 		h.mu.Lock()
 		if !h.accepting {
 			work = nil
 		}
-		if !h.accepting && h.active == 0 {
+		if !h.accepting && h.active == 0 && (h.peers == nil || h.peers.pending == 0) {
 			for alias := range h.leases {
 				h.releaseLocked(alias)
 			}
@@ -341,6 +364,10 @@ func (h *Collaboration) loop(ctx context.Context) {
 			close(h.admissions)
 			close(h.outcomes)
 			close(h.events)
+			if h.peers != nil {
+				close(h.peers.proposals)
+				close(h.peers.receipts)
+			}
 			close(h.done)
 			h.mu.Unlock()
 			return
@@ -361,14 +388,28 @@ func (h *Collaboration) loop(ctx context.Context) {
 			} else {
 				h.admit(w)
 			}
+		case decision, ok := <-decisions:
+			h.mu.Lock()
+			if !ok {
+				h.peerPolicyClosedLocked()
+				decisions = nil
+			} else {
+				h.peerDecisionLocked(decision)
+			}
+			h.mu.Unlock()
 		case command, ok := <-control:
 			if !ok {
 				control = nil
 				continue
 			}
 			h.mu.Lock()
-			if w := h.byID[command.CancelWorkID]; w != nil && w.row.Outcome == nil {
-				w.cancel()
+			if w := h.byID[command.CancelWorkID]; w != nil {
+				if w.row.Outcome == nil {
+					w.cancel()
+				}
+				if w.routeCancel != nil {
+					w.routeCancel()
+				}
 			}
 			h.mu.Unlock()
 		case <-h.wake:
@@ -423,6 +464,9 @@ func (h *Collaboration) admit(proposal Work) {
 		}
 		workCtx, cancel := context.WithTimeout(parent, timeout)
 		w := &collaborationWork{row: CollaborationWork{Correlation: correlation, Goal: proposal.Goal, AgentID: lease.agent.c.id, State: "admitted"}, cancel: cancel}
+		if h.peers != nil {
+			w.routeContext, w.routeCancel = context.WithTimeout(parent, timeout)
+		}
 		h.work = append(h.work, w)
 		h.byID[proposal.ID] = w
 		h.active++
@@ -477,6 +521,9 @@ func (h *Collaboration) execute(ctx context.Context, w *collaborationWork, lease
 	stored := copyWorkOutcome(terminal)
 	w.row.Outcome = &stored
 	w.cancel()
+	if w.routeCancel != nil && w.peerActive == 0 {
+		w.routeCancel()
+	}
 	h.active--
 	select {
 	case h.outcomes <- copyWorkOutcome(terminal):
@@ -493,7 +540,7 @@ func copyWorkOutcome(o WorkOutcome) WorkOutcome {
 func (h *Collaboration) Snapshot() CollaborationSnapshot {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	snapshot := CollaborationSnapshot{ID: h.id, Closed: !h.accepting, Done: h.finished, Err: h.err}
+	snapshot := CollaborationSnapshot{ID: h.id, Closed: !h.accepting, Done: h.finished, Err: h.err, Peers: h.peerSnapshotLocked()}
 	for alias, lease := range h.leases {
 		snapshot.Participants = append(snapshot.Participants, CollaborationParticipant{Participant: alias, AgentID: lease.agent.c.id})
 	}
