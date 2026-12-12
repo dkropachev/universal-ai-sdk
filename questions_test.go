@@ -144,7 +144,7 @@ func TestNativeQuestionWireMappings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Questions[0].ID != "native-q" || r.Questions[0].MultiSelect || !r.Questions[0].AllowFreeText || r.Questions[0].Options[0].ID == "Go" {
+	if r.Questions[0].ID != "native-q" || r.Questions[0].MultiSelect || r.Questions[0].AllowFreeText || !r.Questions[0].AllowNotes || len(r.Questions[0].Options) != 3 || r.Questions[0].Options[2].Label != "None of the above" || r.Questions[0].Options[0].ID == "Go" {
 		t.Fatal(r)
 	}
 	response := QuestionResponse{Answers: []QuestionAnswer{{QuestionID: "native-q", OptionIDs: []string{r.Questions[0].Options[1].ID}}}}
@@ -272,5 +272,123 @@ func TestMCPQuestionsCompatibilityAndContentIsolation(t *testing.T) {
 	encoded, _ := json.Marshal(events)
 	if len(events) != 6 || !strings.Contains(string(encoded), `"status":"canceled"`) || strings.Contains(string(encoded), secret) {
 		t.Fatal("missing/redaction failure", string(encoded))
+	}
+}
+
+func TestCodexQuestionChoiceNotesAndFreeform(t *testing.T) {
+	raw := json.RawMessage(`{"threadId":"thread","turnId":"turn","itemId":"item","isBlocking":true,"questions":[{"id":"choice","header":"Choice","question":"Pick","isOther":true,"options":[{"label":"A","description":"First"},{"label":"B","description":"Second"}]},{"id":"free","header":"Free","question":"Explain"}]}`)
+	_, request, err := parseCodexQuestions(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	choice := request.Questions[0]
+	for _, tc := range []struct {
+		name   string
+		answer QuestionAnswer
+		wire   string
+	}{
+		{"ordinary", QuestionAnswer{QuestionID: "choice", OptionIDs: []string{choice.Options[0].ID}}, `["A"]`},
+		{"synthetic with note", QuestionAnswer{QuestionID: "choice", OptionIDs: []string{choice.Options[2].ID}, Notes: questionText(" Custom answer ")}, `["None of the above","user_note: Custom answer"]`},
+		{"ordinary with note", QuestionAnswer{QuestionID: "choice", OptionIDs: []string{choice.Options[1].ID}, Notes: questionText(" explanation ")}, `["B","user_note: explanation"]`},
+		{"blank note omitted", QuestionAnswer{QuestionID: "choice", OptionIDs: []string{choice.Options[2].ID}, Notes: questionText(" ")}, `["None of the above"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response := QuestionResponse{Answers: []QuestionAnswer{tc.answer, {QuestionID: "free", Text: questionText(" detail ")}}}
+			if err := validateAnswers(request, response); err != nil {
+				t.Fatal(err)
+			}
+			encoded, _ := json.Marshal(codexAnswers(request, response))
+			want := `{"answers":{"choice":{"answers":` + tc.wire + `},"free":{"answers":["user_note: detail"]}}}`
+			if string(encoded) != want {
+				t.Fatal(string(encoded))
+			}
+		})
+	}
+	for name, answer := range map[string]QuestionAnswer{
+		"arbitrary text cannot replace choice": {QuestionID: "choice", Text: questionText("Custom")},
+		"note without selection":               {QuestionID: "choice", Notes: questionText("Custom")},
+		"note with free text":                  {QuestionID: "choice", Text: questionText("Custom"), Notes: questionText("More")},
+		"unknown option":                       {QuestionID: "choice", OptionIDs: []string{"missing"}, Notes: questionText("Custom")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if validateAnswers(request, QuestionResponse{Answers: []QuestionAnswer{answer, {QuestionID: "free", Text: questionText("detail")}}}) == nil {
+				t.Fatal("invalid answer accepted")
+			}
+		})
+	}
+	// Notes are an additive Codex choice capability, not a reinterpretation of
+	// shared/Claude custom text. Their existing choices still reject notes.
+	for _, provider := range []Provider{Claude, Antigravity} {
+		r := QuestionRequest{Provider: provider, Questions: []Question{{ID: "q", Text: "Pick", AllowFreeText: true, Options: []QuestionOption{{ID: "a", Label: "A"}}}}}
+		if validateAnswers(r, QuestionResponse{Answers: []QuestionAnswer{{QuestionID: "q", OptionIDs: []string{"a"}, Notes: questionText("note")}}}) == nil {
+			t.Fatal("unsupported notes accepted", provider)
+		}
+	}
+	if _, _, err := parseCodexQuestions(json.RawMessage(strings.Replace(string(raw), `"label":"A"`, `"label":"None of the above"`, 1))); err == nil {
+		t.Fatal("synthetic option label collision accepted")
+	}
+	_, withoutOther, err := parseCodexQuestions(json.RawMessage(strings.Replace(string(raw), `"isOther":true`, `"isOther":false`, 1)))
+	if err != nil || len(withoutOther.Questions[0].Options) != 2 || !withoutOther.Questions[0].AllowNotes || withoutOther.Questions[0].AllowFreeText {
+		t.Fatal(withoutOther, err)
+	}
+}
+
+func TestRPCRequestResolutionIdentities(t *testing.T) {
+	numeric, ok := rpcIDKey(json.RawMessage(`-7`))
+	if !ok {
+		t.Fatal("signed request ID rejected")
+	}
+	text, ok := rpcIDKey(json.RawMessage(`"-7"`))
+	if !ok || text == numeric {
+		t.Fatal("request ID kinds conflated")
+	}
+	escaped, ok := rpcIDKey(json.RawMessage(`"\u002d7"`))
+	if !ok || escaped != text {
+		t.Fatal("equivalent string IDs differ")
+	}
+	n, cancelN := context.WithCancel(context.Background())
+	defer cancelN()
+	s, cancelS := context.WithCancel(context.Background())
+	defer cancelS()
+	other, cancelOther := context.WithCancel(context.Background())
+	defer cancelOther()
+	c := &connection{callbacks: map[string]context.CancelFunc{numeric: cancelN, text: cancelS, "other": cancelOther}}
+	c.cancelCallback("unknown")
+	if n.Err() != nil || s.Err() != nil || other.Err() != nil {
+		t.Fatal("unknown resolution canceled a callback")
+	}
+	c.cancelCallback(numeric)
+	if n.Err() == nil || s.Err() != nil || other.Err() != nil {
+		t.Fatal("numeric resolution affected another callback")
+	}
+	c.cancelCallback(escaped)
+	if s.Err() == nil || other.Err() != nil {
+		t.Fatal("string resolution affected another callback")
+	}
+	for _, raw := range []string{`null`, `true`, `1.5`, `9223372036854775808`, `{}`} {
+		if _, ok := rpcIDKey(json.RawMessage(raw)); ok {
+			t.Fatal("invalid pinned RPC ID accepted", raw)
+		}
+	}
+}
+
+func TestQuestionSelectionNotesOwnership(t *testing.T) {
+	note := "private note"
+	request := QuestionRequest{Provider: Codex, Questions: []Question{{ID: "q", Text: "Pick", AllowNotes: true, Options: []QuestionOption{{ID: "a", Label: "A"}}}}}
+	endpoint := &toolEndpoint{config: AgentConfig{OnQuestion: func(context.Context, QuestionRequest) (QuestionResponse, error) {
+		return QuestionResponse{Answers: []QuestionAnswer{{QuestionID: "q", OptionIDs: []string{"a"}, Notes: &note}}}, nil
+	}}}
+	response, err := endpoint.question(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	note = "mutated after callback"
+	if *response.Answers[0].Notes != "private note" {
+		t.Fatal("response retained handler-owned notes")
+	}
+	request.Questions[0].Options = nil
+	request.Questions[0].AllowFreeText = true
+	if validateQuestions(request) == nil {
+		t.Fatal("notes without choice capability accepted")
 	}
 }

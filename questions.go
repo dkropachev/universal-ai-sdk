@@ -26,7 +26,10 @@ type Question struct {
 	Options       []QuestionOption `json:"options,omitempty"`
 	MultiSelect   bool             `json:"multiSelect,omitempty"`
 	AllowFreeText bool             `json:"allowFreeText,omitempty"`
-	Sensitive     bool             `json:"sensitive,omitempty"`
+	// AllowNotes permits a note alongside a selected option. Native Codex sets
+	// this for choice questions; shared MCP and Claude currently do not.
+	AllowNotes bool `json:"allowNotes,omitempty"`
+	Sensitive  bool `json:"sensitive,omitempty"`
 }
 
 type QuestionOption struct {
@@ -37,11 +40,13 @@ type QuestionOption struct {
 }
 
 // QuestionAnswer selects options OR supplies Text, including an explicit empty
-// string. Text is a pointer to distinguish an answer from an omitted field.
+// string. Notes can accompany a selection only when AllowNotes permits it.
+// Pointers distinguish an explicit empty value from an omitted field.
 type QuestionAnswer struct {
 	QuestionID string   `json:"questionId"`
 	OptionIDs  []string `json:"optionIds,omitempty"`
 	Text       *string  `json:"text,omitempty"`
+	Notes      *string  `json:"notes,omitempty"`
 }
 
 // QuestionResponse either answers every question once or cancels the entire
@@ -65,7 +70,7 @@ func validateQuestions(request QuestionRequest) error {
 	}
 	seen := make(map[string]bool)
 	for _, q := range request.Questions {
-		if strings.TrimSpace(q.ID) == "" || seen[q.ID] || strings.TrimSpace(q.Text) == "" || (len(q.Options) == 0 && !q.AllowFreeText) {
+		if strings.TrimSpace(q.ID) == "" || seen[q.ID] || strings.TrimSpace(q.Text) == "" || (len(q.Options) == 0 && (!q.AllowFreeText || q.AllowNotes)) {
 			return ErrQuestionInvalid
 		}
 		seen[q.ID] = true
@@ -100,6 +105,9 @@ func validateAnswers(request QuestionRequest, response QuestionResponse) error {
 			return ErrQuestionInvalid
 		}
 		delete(questions, a.QuestionID)
+		if a.Notes != nil && (!q.AllowNotes || len(a.OptionIDs) == 0 || a.Text != nil) {
+			return ErrQuestionInvalid
+		}
 		if a.Text != nil {
 			if !q.AllowFreeText || len(a.OptionIDs) != 0 {
 				return ErrQuestionInvalid
@@ -212,12 +220,15 @@ func parseCodexQuestions(raw json.RawMessage) (codexQuestionParams, QuestionRequ
 		if q.Header == nil {
 			return p, request, ErrQuestionUnsupported
 		}
-		normalized := Question{ID: q.ID, Header: *q.Header, Text: q.Question, AllowFreeText: len(q.Options) == 0 || q.IsOther, Sensitive: q.IsSecret}
+		normalized := Question{ID: q.ID, Header: *q.Header, Text: q.Question, AllowFreeText: len(q.Options) == 0, AllowNotes: len(q.Options) > 0, Sensitive: q.IsSecret}
 		for _, o := range q.Options {
 			if o.Description == nil {
 				return p, request, ErrQuestionUnsupported
 			}
 			normalized.Options = append(normalized.Options, QuestionOption{ID: newID(), Label: o.Label, Description: *o.Description})
+		}
+		if len(q.Options) > 0 && q.IsOther {
+			normalized.Options = append(normalized.Options, QuestionOption{ID: newID(), Label: "None of the above", Description: "Optionally, add details in notes (tab)"})
 		}
 		request.Questions = append(request.Questions, normalized)
 	}
@@ -244,7 +255,18 @@ func codexAnswers(request QuestionRequest, response QuestionResponse) any {
 	for _, q := range request.Questions {
 		for _, a := range response.Answers {
 			if a.QuestionID == q.ID {
-				answers[q.ID] = map[string]any{"answers": answerLabels(q, a)}
+				// The pinned TUI sends a selected label, then an optional
+				// trimmed user_note. Freeform text uses the same note encoding.
+				labels := []string{}
+				note := a.Text
+				if a.Text == nil {
+					labels = answerLabels(q, a)
+					note = a.Notes
+				}
+				if note != nil && strings.TrimSpace(*note) != "" {
+					labels = append(labels, "user_note: "+strings.TrimSpace(*note))
+				}
+				answers[q.ID] = map[string]any{"answers": labels}
 			}
 		}
 	}

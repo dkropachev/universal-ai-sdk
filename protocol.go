@@ -231,19 +231,15 @@ func (c *connection) read(reader io.ReadCloser) {
 				c.callback(f.RequestID, f)
 				continue
 			case "control_cancel_request":
-				c.mu.Lock()
-				cancel := c.callbacks[f.RequestID]
-				c.mu.Unlock()
-				if cancel != nil {
-					cancel()
-				}
+				c.cancelCallback(f.RequestID)
 				continue
 			case "keep_alive":
 				continue
 			}
 		} else {
 			hasID := len(f.ID) > 0 && string(f.ID) != "null"
-			if hasID && !validRPCID(f.ID) {
+			key, valid := rpcIDKey(f.ID)
+			if hasID && !valid {
 				c.fail(errors.New("malformed native RPC identifier"))
 				return
 			}
@@ -252,7 +248,7 @@ func (c *connection) read(reader io.ReadCloser) {
 				return
 			}
 			if f.Method != "" && hasID {
-				c.callback(string(f.ID), f)
+				c.callback(key, f)
 				continue
 			}
 			if f.Method == "" {
@@ -260,7 +256,24 @@ func (c *connection) read(reader io.ReadCloser) {
 					c.fail(errors.New("malformed native RPC response"))
 					return
 				}
-				c.deliver(string(f.ID), f)
+				c.deliver(key, f)
+				continue
+			}
+			if f.Method == "serverRequest/resolved" {
+				var resolved struct {
+					ThreadID  string          `json:"threadId"`
+					RequestID json.RawMessage `json:"requestId"`
+				}
+				if json.Unmarshal(f.Params, &resolved) != nil || resolved.ThreadID == "" {
+					c.fail(errors.New("malformed native request resolution"))
+					return
+				}
+				resolvedKey, ok := rpcIDKey(resolved.RequestID)
+				if !ok {
+					c.fail(errors.New("malformed native request resolution"))
+					return
+				}
+				c.cancelCallback(resolvedKey)
 				continue
 			}
 		}
@@ -389,14 +402,41 @@ func (c *connection) close() {
 	<-c.closeDone
 }
 
+// RPC identities distinguish numbers from strings and compare decoded string
+// values, including equivalent JSON escape spellings. The pinned ID is int64.
+func rpcIDKey(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	if raw[0] == '"' {
+		var value string
+		if json.Unmarshal(raw, &value) != nil {
+			return "", false
+		}
+		encoded, _ := json.Marshal(value)
+		return string(encoded), true
+	}
+	value, err := strconv.ParseInt(string(raw), 10, 64)
+	return strconv.FormatInt(value, 10), err == nil
+}
+
+// Keep the shared MCP endpoint's existing unsigned numeric ID acceptance.
 func validRPCID(raw json.RawMessage) bool {
 	if len(raw) == 0 {
 		return false
 	}
 	if raw[0] == '"' {
-		var s string
-		return json.Unmarshal(raw, &s) == nil
+		var value string
+		return json.Unmarshal(raw, &value) == nil
 	}
 	_, err := strconv.ParseUint(string(raw), 10, 64)
 	return err == nil
+}
+func (c *connection) cancelCallback(id string) {
+	c.mu.Lock()
+	cancel := c.callbacks[id]
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 }

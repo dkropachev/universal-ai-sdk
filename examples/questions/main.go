@@ -101,6 +101,23 @@ func terminal(ctx context.Context) func(context.Context, agents.QuestionRequest)
 					fmt.Println("Invalid selection; try again.")
 					continue
 				}
+				if q.AllowNotes && len(a.OptionIDs) > 0 {
+					fmt.Println("Optional note (Enter leaves it blank; /cancel cancels all questions):")
+					select {
+					case <-ctx.Done():
+						return agents.QuestionResponse{}, ctx.Err()
+					case note, ok := <-lines:
+						if !ok {
+							return agents.QuestionResponse{}, io.EOF
+						}
+						if note == "/cancel" {
+							return agents.QuestionResponse{Canceled: true}, nil
+						}
+						if note != "" {
+							a.Notes = &note
+						}
+					}
+				}
 				response.Answers = append(response.Answers, a)
 				break
 			}

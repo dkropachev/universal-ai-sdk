@@ -27,7 +27,7 @@ These subscription paths target people executing their own workflow binaries wit
 
 | Question surface | Identity | Choices and free text | Sensitive handling |
 | --- | --- | --- | --- |
-| Codex native | Native question IDs; generated option IDs | Multiple questions; single-select options; free text with no options or `isOther`; no native multi-select declaration | Native `isSecret` requires explicit opt-in |
+| Codex native | Native question IDs; generated option IDs | Multiple questions; single-select plus optional notes; `isOther` adds None of the above; free text only without options | Native `isSecret` requires explicit opt-in |
 | Claude native | Generated question and option IDs; native answers keyed by question text | 1–4 questions, 2–4 options, multi-select and Other; ambiguous text/labels and annotations rejected | No native sensitivity flag |
 | Shared MCP, all providers | Caller-supplied question and option IDs | Multiple questions, single/multi-select, optional free text | Explicit `sensitive` requires opt-in |
 

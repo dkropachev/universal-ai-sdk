@@ -40,7 +40,7 @@ func fixtureQuestions(p Provider, prompt, session, turn string, send func(any), 
 	var request any
 	if p == Codex {
 		params := map[string]any{"threadId": session, "turnId": turn, "itemId": "question-item", "isBlocking": true, "questions": []any{
-			map[string]any{"id": "native-language", "header": "Language", "question": "secret-question-language", "options": options},
+			map[string]any{"id": "native-language", "header": "Language", "question": "secret-question-language", "options": options, "isOther": true},
 			map[string]any{"id": "native-free", "header": "Free", "question": "secret-question-free"},
 		}}
 		if prompt == "questions-stale" {
@@ -49,7 +49,16 @@ func fixtureQuestions(p Provider, prompt, session, turn string, send func(any), 
 		if prompt == "questions-unsupported" {
 			params["multiSelect"] = true
 		}
-		request = map[string]any{"id": "typed-question", "method": "item/tool/requestUserInput", "params": params}
+		var requestID any = "typed-question"
+		switch prompt {
+		case "questions-resolved-number":
+			requestID = int64(-7)
+		case "questions-resolved-string":
+			requestID = "-7"
+		case "questions-resolved-escaped":
+			requestID = json.RawMessage(`"\u002d7"`)
+		}
+		request = map[string]any{"id": requestID, "method": "item/tool/requestUserInput", "params": params}
 	} else {
 		input := map[string]any{"questions": []any{
 			map[string]any{"header": "Language", "question": "secret-question-language", "multiSelect": false, "options": options},
@@ -62,6 +71,9 @@ func fixtureQuestions(p Provider, prompt, session, turn string, send func(any), 
 		request = map[string]any{"type": "control_request", "request_id": "typed-question", "request": map[string]any{"subtype": "can_use_tool", "tool_name": "AskUserQuestion", "tool_use_id": "native-tool-question", "input": input}}
 	}
 	send(request)
+	if strings.HasPrefix(prompt, "questions-resolved-") {
+		return fixtureResolvedQuestion(prompt, session, turn, send, decoder), true
+	}
 	if prompt == "questions-withdraw" || prompt == "questions-late" {
 		deadline := time.NewTimer(3 * time.Second)
 		defer deadline.Stop()
@@ -109,7 +121,7 @@ func fixtureQuestions(p Provider, prompt, session, turn string, send func(any), 
 				} `json:"answers"`
 			}
 			_ = json.Unmarshal(response["result"], &result)
-			if strings.Join(result.Answers["native-language"].Answers, ",") != "Rust" || strings.Join(result.Answers["native-free"].Answers, ",") != "secret-custom-answer" {
+			if strings.Join(result.Answers["native-language"].Answers, ",") != "Rust,user_note: secret-selection-note" || strings.Join(result.Answers["native-free"].Answers, ",") != "user_note: secret-custom-answer" {
 				os.Exit(28)
 			}
 		}
@@ -145,6 +157,9 @@ func nativeQuestionAnswer(_ context.Context, r QuestionRequest) (QuestionRespons
 		switch q.Header {
 		case "Language":
 			a.OptionIDs = []string{q.Options[1].ID}
+			if q.AllowNotes {
+				a.Notes = questionText("secret-selection-note")
+			}
 		case "Checks":
 			a.OptionIDs = []string{q.Options[0].ID, q.Options[1].ID}
 		default:
@@ -420,5 +435,163 @@ func TestNativeQuestionIdleIntakeCannotAdoptSuccessor(t *testing.T) {
 	conn.callback("startup", wireFrame{Type: "control_request", RequestID: "startup"})
 	if data = nextReply(); !strings.Contains(string(data), `"startup":true`) || strings.Contains(string(data), `"subtype":"error"`) {
 		t.Fatalf("idle control callback rejected: %s", data)
+	}
+}
+
+// Inject the supported resolution signal while the native turn stays open.
+// This tests receipt handling, not a live single-client withdrawal trigger.
+func fixtureResolvedQuestion(prompt, session, turn string, send func(any), decoder *json.Decoder) string {
+	waitMarker := func(name string) {
+		deadline := time.NewTimer(3 * time.Second)
+		defer deadline.Stop()
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			if _, err := os.Stat(os.Getenv(name)); err == nil {
+				return
+			}
+			select {
+			case <-deadline.C:
+				os.Exit(31)
+			case <-tick.C:
+			}
+		}
+	}
+	waitMarker("FIXTURE_QUESTION_STARTED")
+	var probeID any = int64(-7)
+	var resolvedID any = "-7"
+	if prompt == "questions-resolved-number" {
+		probeID = "-7"
+		resolvedID = int64(-7)
+	}
+	send(map[string]any{"id": probeID, "method": "item/tool/requestUserInput", "params": map[string]any{"threadId": session, "turnId": turn, "itemId": "probe-item", "isBlocking": true, "questions": []any{map[string]any{"id": "probe", "header": "Probe", "question": "Other callback stays active"}}}})
+	waitMarker("FIXTURE_QUESTION_PROBE_STARTED")
+	send(map[string]any{"method": "serverRequest/resolved", "params": map[string]any{"threadId": session, "requestId": "unknown-request"}})
+	send(map[string]any{"method": "serverRequest/resolved", "params": map[string]any{"threadId": session, "requestId": resolvedID}})
+	// Completion must not independently cancel the withdrawn handler.
+	waitMarker("FIXTURE_QUESTION_CANCELED")
+	var response struct {
+		ID     json.RawMessage `json:"id"`
+		Error  json.RawMessage `json:"error"`
+		Result struct {
+			Answers map[string]struct {
+				Answers []string `json:"answers"`
+			} `json:"answers"`
+		} `json:"result"`
+	}
+	if decoder.Decode(&response) != nil {
+		os.Exit(32)
+	}
+	expected, _ := json.Marshal(probeID)
+	actualKey, valid := rpcIDKey(response.ID)
+	expectedKey, _ := rpcIDKey(expected)
+	if !valid || actualKey != expectedKey || response.Error != nil || strings.Join(response.Result.Answers["probe"].Answers, ",") != "user_note: probe answer" {
+		os.Exit(33)
+	}
+	return "Resolved question canceled; other callback answered"
+}
+
+func TestCodexResolvedQuestionCancelsOnlyMatchingRequest(t *testing.T) {
+	for _, mode := range []string{"questions-resolved-number", "questions-resolved-string", "questions-resolved-escaped"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			dir := t.TempDir()
+			started := filepath.Join(dir, "started")
+			probe := filepath.Join(dir, "probe")
+			canceled := filepath.Join(dir, "canceled")
+			replies := filepath.Join(dir, "replies")
+			runtime := fixtureRuntime(t, Codex, "FIXTURE_QUESTION_STARTED="+started, "FIXTURE_QUESTION_PROBE_STARTED="+probe, "FIXTURE_QUESTION_CANCELED="+canceled, "FIXTURE_QUESTION_REPLIES="+replies)
+			withdrawn, done := make(chan struct{}), make(chan struct{})
+			var calls atomic.Int32
+			config := AgentConfig{Provider: Codex, OnQuestion: func(handlerCtx context.Context, r QuestionRequest) (QuestionResponse, error) {
+				calls.Add(1)
+				if r.Questions[0].Header == "Probe" {
+					if err := os.WriteFile(probe, []byte("ready"), 0600); err != nil {
+						t.Error(err)
+					}
+					select {
+					case <-withdrawn:
+					case <-ctx.Done():
+						return QuestionResponse{}, ctx.Err()
+					case <-handlerCtx.Done():
+						t.Error("resolution canceled the other callback")
+						return QuestionResponse{}, handlerCtx.Err()
+					}
+					if handlerCtx.Err() != nil {
+						t.Error("resolution canceled the other callback")
+						return QuestionResponse{}, handlerCtx.Err()
+					}
+					return QuestionResponse{Answers: []QuestionAnswer{{QuestionID: r.Questions[0].ID, Text: questionText("probe answer")}}}, nil
+				}
+				defer close(done)
+				if err := os.WriteFile(started, []byte("ready"), 0600); err != nil {
+					t.Error(err)
+				}
+				select {
+				case <-handlerCtx.Done():
+					if err := os.WriteFile(canceled, []byte("canceled"), 0600); err != nil {
+						t.Error(err)
+					}
+					close(withdrawn)
+				case <-ctx.Done():
+					t.Error("resolved callback remained active")
+				}
+				// A valid answer returned after resolution must never be serialized.
+				return nativeQuestionAnswer(context.Background(), r)
+			}}
+			team := newTestTeamWithConfig(t, runtime, config)
+			agent, err := team.Start(ctx, "a")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer agent.Close()
+			task, err := agent.Message(ctx, mode)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := task.Wait(ctx)
+			if err != nil || result.Text != "Resolved question canceled; other callback answered" {
+				t.Fatal(result, err)
+			}
+			select {
+			case <-done:
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+			if calls.Load() != 2 {
+				t.Fatal(calls.Load())
+			}
+			runtime.mu.Lock()
+			native := runtime.agents[agent.c.id]
+			runtime.mu.Unlock()
+			tick := time.NewTicker(time.Millisecond)
+			defer tick.Stop()
+			for {
+				native.conn.mu.Lock()
+				pending := len(native.conn.callbacks)
+				native.conn.mu.Unlock()
+				if pending == 0 {
+					break
+				}
+				select {
+				case <-tick.C:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+			}
+			next, err := agent.Message(ctx, "questions-no-late")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result, err := next.Wait(ctx); err != nil || result.Text != "No late response" {
+				t.Fatal(result, err)
+			}
+			if data, err := os.ReadFile(replies); err == nil && len(data) > 0 {
+				t.Fatal("resolved callback sent a late reply", string(data))
+			} else if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		})
 	}
 }

@@ -26,7 +26,8 @@
     "behavior": "allow",
     "updatedInput": "original input plus answers keyed by exact question text",
     "multiSelect": "comma-separated option labels; SDK rejects comma-bearing labels in multi-select questions",
-    "cancel": "deny; AskUserQuestion has no typed cancellation field"
+    "cancel": "SDK maps whole-request cancellation to deny; native unanswered annotations are unsupported by this adapter",
+    "nativeUnansweredAnnotations": "AskUserQuestionOutput.annotations[question].unanswered: skipped | replied_in_chat | dismissed; absent from AskUserQuestionInput; unsupported by this adapter"
   },
   "withdrawal": "control_cancel_request.request_id aborts pending callback; late response ignored",
   "unsupported": [
@@ -36,5 +37,5 @@
     "nonempty annotations",
     "unknown question fields"
   ],
-  "separateAPIs": "request_user_dialog cancellation and unanswered annotations are not AskUserQuestion fields"
+  "separateAPIs": "request_user_dialog is a distinct unsupported API; AskUserQuestionOutput unanswered annotations are also unsupported by this adapter"
 }
