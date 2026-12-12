@@ -1,0 +1,36 @@
+{
+  "version": "0.172.0",
+  "sourceCommit": "3d86e43b075adeba2193ec5c22ac92f55afd82e6",
+  "source": "https://github.com/openai/codex/blob/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/tui/src/bottom_pane/request_user_input/mod.rs",
+  "tuiContract": {
+    "choice": "One selected option label; optional trimmed note follows as user_note: <note>",
+    "isOther": "Adds synthetic None of the above only when declared options are nonempty; optional note can accompany any selected option",
+    "freeform": "No options: explicitly supplied text uses user_note: <trimmed text>; blank text yields an empty answers list",
+    "test": "is_other_adds_none_of_the_above_and_submits_it",
+    "implementationLines": [
+      741,
+      758,
+      862,
+      898
+    ],
+    "testLines": [
+      3257,
+      3303
+    ]
+  },
+  "adapterSubset": {
+    "nativeQuestionIds": "preserved",
+    "nativeOptionIds": "absent; SDK generates IDs, including for the synthetic option",
+    "choiceFreeText": "unsupported; choose a declared/synthetic option and optionally attach Notes",
+    "notesWithoutSelection": "unsupported",
+    "skippedChoiceQuestions": "unsupported",
+    "syntheticLabelCollision": "rejected"
+  },
+  "resolution": {
+    "method": "serverRequest/resolved",
+    "requestId": "int64 or string; type distinguishes numeric and string IDs",
+    "behavior": "Cancel matching callback on receipt; ignore unknown IDs; turn and other callbacks remain active",
+    "scopeLimit": "Pinned normal round-trip resolves after the client answer; no independent active-turn single-client withdrawal trigger is established here",
+    "writeBoundary": "Callback context rechecked after writer acquisition immediately before calling OS write; reply skipped if canceled at that check. Later cancellation can race with the write and cannot retract it once started."
+  }
+}

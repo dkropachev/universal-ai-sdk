@@ -207,17 +207,7 @@ func (n *nativeAgent) callback(parent context.Context, f wireFrame) (any, error)
 			}
 			return map[string]any{"permissions": permissions, "scope": "turn"}, err
 		case "item/tool/requestUserInput":
-			id, question, ok := plainQuestion(f.Params)
-			if !ok || n.config.OnInput == nil {
-				return nil, errors.New("native question cannot be represented faithfully by OnInput")
-			}
-			ctx, cancel, _, err := n.tools.current(parent)
-			if err != nil {
-				return nil, err
-			}
-			defer cancel()
-			answer, err := n.config.OnInput(ctx, question)
-			return map[string]any{"answers": map[string]any{id: map[string]any{"answers": []string{answer}}}}, err
+			return n.codexQuestion(parent, f.Params)
 		case "mcpServer/elicitation/request":
 			return map[string]any{"action": "decline"}, nil
 		}
@@ -232,8 +222,7 @@ func (n *nativeAgent) callback(parent context.Context, f wireFrame) (any, error)
 		}
 		if p.Subtype == "can_use_tool" {
 			if p.ToolName == "AskUserQuestion" {
-				// AskUserQuestion includes choices/multi-select; OnInput is free-text only.
-				return map[string]any{"behavior": "deny", "message": "Use the registered request_input tool for free-text questions"}, nil
+				return n.claudeQuestion(parent, p.Input)
 			}
 			allow, err := n.tools.approval(parent, p.Subtype, p.ToolName, p.Input)
 			if allow {

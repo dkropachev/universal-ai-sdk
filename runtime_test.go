@@ -66,6 +66,7 @@ func TestNativeFixture(t *testing.T) {
 			return
 		}
 		str := func(k string) string { var v string; _ = json.Unmarshal(f[k], &v); return v }
+		fixtureRecordQuestionReply(f)
 		method := str("method")
 		params := object(f["params"])
 		reply := func(v any) { send(map[string]any{"jsonrpc": "2.0", "id": f["id"], "result": v}) }
@@ -117,6 +118,9 @@ func TestNativeFixture(t *testing.T) {
 				continue
 			}
 			text := fixturePrompt(message.Content, endpoint, token, send)
+			if value, ok := fixtureQuestions(p, message.Content, session, "", send, decoder); ok {
+				text = value
+			}
 			if outputSchema != nil && message.Content == "structured-missing" {
 				// Valid JSON in ordinary text cannot substitute for a missing native
 				// structured_output field.
@@ -236,6 +240,9 @@ func TestNativeFixture(t *testing.T) {
 				continue
 			}
 			text := fixturePrompt(prompt, endpoint, token, send)
+			if value, ok := fixtureQuestions(p, prompt, session, turn, send, decoder); ok {
+				text = value
+			}
 			if prompt == "identity" {
 				text = session
 			}
@@ -251,7 +258,7 @@ func TestNativeFixture(t *testing.T) {
 				text = fixtureCallbackReply(decoder, send)
 			}
 			if prompt == "question" && p == Codex {
-				send(map[string]any{"id": "question", "method": "item/tool/requestUserInput", "params": map[string]any{"questions": []any{map[string]any{"id": "q", "question": "Which language?", "options": []any{}}}}})
+				send(map[string]any{"id": "question", "method": "item/tool/requestUserInput", "params": map[string]any{"threadId": session, "turnId": turn, "itemId": "ask", "isBlocking": true, "questions": []any{map[string]any{"id": "q", "header": "Language", "question": "Which language?", "options": []any{}}}}})
 				var response map[string]any
 				_ = decoder.Decode(&response)
 				b, _ := json.Marshal(response)

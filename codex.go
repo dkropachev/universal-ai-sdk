@@ -92,6 +92,8 @@ func (n *nativeAgent) initCodex(ctx context.Context, env []string, billing Billi
 	return nil
 }
 func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Event)) (response Response, err error) {
+	scope := n.beginQuestionTurn(ctx)
+	defer n.endQuestionTurn(scope)
 	params := nativeObject(n.config.Native, "turn")
 	if n.config.OutputSchema != nil {
 		params["outputSchema"] = n.config.OutputSchema
@@ -109,6 +111,8 @@ func (n *nativeAgent) runCodex(ctx context.Context, prompt string, emit func(Eve
 	if started.Turn.ID == "" {
 		return response, errors.New("Codex turn response has no identifier")
 	}
+	scope.turn = started.Turn.ID
+	close(scope.ready)
 	var last, final string
 	output := newNativeOutput(emit)
 	// Materialize partial text once on failure, not for every incoming delta.
