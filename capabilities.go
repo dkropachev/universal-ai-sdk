@@ -28,18 +28,19 @@ const (
 type Feature string
 
 const (
-	FeatureImages           Feature = "images"
-	FeatureResources        Feature = "embedded_resources"
-	FeatureResourceLinks    Feature = "resource_links"
-	FeatureStructuredOutput Feature = "structured_output"
-	FeatureStreaming        Feature = "streaming"
-	FeatureHTTPTools        Feature = "http_mcp"
-	FeatureInstructions     Feature = "instructions"
-	FeatureQuestions        Feature = "native_questions"
-	FeatureModelSelection   Feature = "model_selection"
-	FeatureInterrupt        Feature = "interrupt"
-	FeatureFork             Feature = "fork"
-	FeatureResume           Feature = "resume"
+	FeatureImages             Feature = "images"
+	FeatureResources          Feature = "embedded_resources"
+	FeatureResourceLinks      Feature = "resource_links"
+	FeatureStructuredOutput   Feature = "structured_output"
+	FeatureStreaming          Feature = "streaming"
+	FeatureHTTPTools          Feature = "http_mcp"
+	FeatureInstructions       Feature = "instructions"
+	FeatureQuestions          Feature = "native_questions"
+	FeatureModelSelection     Feature = "model_selection"
+	FeatureInterrupt          Feature = "interrupt"
+	FeatureFork               Feature = "fork"
+	FeatureResume             Feature = "resume"
+	FeatureWorkspaceIsolation Feature = "workspace_isolation"
 )
 
 // Capability separates adapter support from observed runtime availability.
@@ -93,7 +94,7 @@ func ReviewedCapabilities(p Provider) (CapabilitySnapshot, error) {
 		return CapabilitySnapshot{}, &Error{Kind: ErrUnsupportedFeature, Operation: "capabilities"}
 	}
 	s := CapabilitySnapshot{Provider: p, Version: b.Version, Protocol: b.Protocol, BindingFeatures: append([]string(nil), b.Capabilities...), State: "reviewed"}
-	for _, f := range []Feature{FeatureImages, FeatureResources, FeatureResourceLinks, FeatureStructuredOutput, FeatureStreaming, FeatureHTTPTools, FeatureInstructions, FeatureQuestions, FeatureModelSelection, FeatureInterrupt, FeatureFork, FeatureResume} {
+	for _, f := range []Feature{FeatureImages, FeatureResources, FeatureResourceLinks, FeatureStructuredOutput, FeatureStreaming, FeatureHTTPTools, FeatureInstructions, FeatureQuestions, FeatureModelSelection, FeatureInterrupt, FeatureFork, FeatureResume, FeatureWorkspaceIsolation} {
 		supported := true
 		switch f {
 		case FeatureResources:
@@ -102,14 +103,18 @@ func ReviewedCapabilities(p Provider) (CapabilitySnapshot, error) {
 			supported = p == Antigravity
 		case FeatureStructuredOutput, FeatureQuestions:
 			supported = p != Antigravity
-		case FeatureInterrupt, FeatureFork, FeatureResume:
+		case FeatureInterrupt, FeatureFork, FeatureResume, FeatureWorkspaceIsolation:
 			supported = false
 		}
 		support := SupportSupported
 		if !supported {
 			support = SupportUnsupported
 		}
-		s.Features = append(s.Features, Capability{Feature: f, Support: support, Availability: AvailabilityUnknown, Evidence: "shared adapter; contracts/" + string(p) + "/" + b.Version})
+		evidence := "shared adapter; contracts/" + string(p) + "/" + b.Version
+		if f == FeatureWorkspaceIsolation {
+			evidence = "shared adapter; contracts/workspace-isolation.json"
+		}
+		s.Features = append(s.Features, Capability{Feature: f, Support: support, Availability: AvailabilityUnknown, Evidence: evidence})
 	}
 	return s, nil
 }

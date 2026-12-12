@@ -1,0 +1,30 @@
+{
+  "contract": "shared-workspace-isolation-v1",
+  "feature": "workspace_isolation",
+  "sharedAdapters": {
+    "codex": {
+      "version": "0.172.0",
+      "support": "unsupported",
+      "evidence": "ThreadStartParams provides cwd but no shared ownership/create/cleanup receipt contract."
+    },
+    "claude": {
+      "version": "2.1.337",
+      "support": "unsupported",
+      "nativeCLIFlag": "--worktree [name]",
+      "evidence": "Exact pinned binary help and bundled creation/cleanup routines: creation may reuse worktrees or invoke WorktreeCreate hooks; native session controls cleanup. Existing stream-json adapter exposes no host-owned resource lifecycle.",
+      "binarySha256": "e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282"
+    },
+    "antigravity": {
+      "version": "1.5.28",
+      "support": "unsupported",
+      "evidence": "Reviewed initialize/session/new ACP contracts provide cwd without a shared worktree ownership/create/cleanup receipt contract."
+    }
+  },
+  "optionalBackendContract": {
+    "interface": "BackendWorkspace",
+    "creation": "Supported and available capability with provider, version and evidence; new resource at exact requested directory; matching SDK request token receipt; no borrowed reuse.",
+    "retention": "No automatic removal, including failure, cancellation, Close or replacement. Partial successful creation returns its ownership receipt even on error.",
+    "inspection": "Includes untracked and ignored files and commits whose removal loses work; unknown is an error.",
+    "removal": "Explicit SDK call only; revalidate request ownership, no borrowed/replaced resources, and modification state atomically with removal. Honor context; uncertain effects must not be automatically replayed."
+  }
+}
