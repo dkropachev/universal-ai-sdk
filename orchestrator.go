@@ -80,6 +80,7 @@ type controller struct {
 	ran      bool
 	closeErr error
 	lease    *Collaboration
+	retiring sync.WaitGroup
 }
 
 func New(options Options) (*Orchestrator, error) {
@@ -440,6 +441,10 @@ func (c *controller) shutdown() {
 }
 
 func (c *controller) release() {
+	// The loop can finish while independently retired queue entries are still
+	// publishing cancellation/accounting. No retirement can start after the loop
+	// observes an empty queue under c.mu.
+	c.retiring.Wait()
 	if b, ok := c.team.backend.(BackendCloser); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		c.closeErr = b.CloseAgent(ctx, c.id)
@@ -479,6 +484,34 @@ func (c *controller) loop() {
 		c.running = nil
 		c.mu.Unlock()
 	}
+}
+
+// cancelQueued retires a collaboration message only while it still belongs to
+// the queue. Dequeued turns keep their normal completion path so running partial
+// results and cumulative accounting are never replaced by a synthetic outcome.
+func (c *controller) cancelQueued(task *TaskHandle) bool {
+	c.mu.Lock()
+	var cancelled *message
+	for i, m := range c.queue {
+		if m.handle == task {
+			c.retiring.Add(1)
+			cancelled = m
+			copy(c.queue[i:], c.queue[i+1:])
+			c.queue[len(c.queue)-1] = nil
+			c.queue = c.queue[:len(c.queue)-1]
+			m.cancel() // execute must take its no-model cancellation path.
+			break
+		}
+	}
+	c.mu.Unlock()
+	if cancelled == nil {
+		return false
+	}
+	defer c.retiring.Done()
+	// A cancellation cannot overtake the synchronous acceptance callback.
+	<-cancelled.queued
+	c.execute(cancelled)
+	return true
 }
 
 func (c *controller) emit(m *message, e Event) {
@@ -542,7 +575,9 @@ func (c *controller) execute(m *message) {
 	} else {
 		c.team.work.finalize(c.work, m.id, false, nil, cost, false)
 	}
-	if !c.ran || cost.AppliedRates == nil {
+	// Cancelled queue entries may finalize beside a native turn. They never
+	// inspect or update that turn's cumulative accounting baseline.
+	if cost.AppliedRates == nil {
 		cost = estimate(nil, nil, false, c.config, c.team.prices)
 	}
 	if limited && !invoked {

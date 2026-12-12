@@ -62,9 +62,13 @@ func collabEventually(t *testing.T, predicate func() bool) {
 		}
 	}
 }
-func collaborationFixture(t *testing.T, backend Backend) (*Orchestrator, *Agent) {
+func collaborationFixture(t *testing.T, backend Backend, events ...func(Event)) (*Orchestrator, *Agent) {
 	t.Helper()
-	o, err := New(Options{Backend: backend, Concurrency: 1, Agents: map[string]AgentConfig{"a": {Provider: Codex}}, Prices: testPrices()})
+	options := Options{Backend: backend, Concurrency: 1, Agents: map[string]AgentConfig{"a": {Provider: Codex}}, Prices: testPrices()}
+	if len(events) > 0 {
+		options.OnEvent = events[0]
+	}
+	o, err := New(options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +166,11 @@ func TestCollaborationDrainCorrelationAndSnapshot(t *testing.T) {
 			t.Fatal(r)
 		}
 		ids[r.TaskID] = true
-		row.Outcome.Outcome.Result.Cost.Notes = append(row.Outcome.Outcome.Result.Cost.Notes, "mutated")
+		if len(r.Cost.Models) == 0 || r.Cost.Models[0].Input == nil || r.Cost.AppliedRates["test"].CacheRead == nil {
+			t.Fatal("snapshot fixture must contain existing nested payloads")
+		}
+		*row.Outcome.Outcome.Result.Cost.Models[0].Input = -1
+		*row.Outcome.Outcome.Result.Cost.AppliedRates["test"].CacheRead = -1
 	}
 	if len(o.Ledger().Entries()) != 4 {
 		t.Fatal("accounting count")
@@ -188,10 +196,9 @@ func TestCollaborationDrainCorrelationAndSnapshot(t *testing.T) {
 		t.Fatal(events)
 	}
 	for _, row := range h.Snapshot().Work {
-		for _, note := range row.Outcome.Outcome.Result.Cost.Notes {
-			if note == "mutated" {
-				t.Fatal("snapshot aliases history")
-			}
+		cost := row.Outcome.Outcome.Result.Cost
+		if *cost.Models[0].Input < 0 || *cost.AppliedRates["test"].CacheRead < 0 {
+			t.Fatal("snapshot aliases existing nested history payload")
 		}
 	}
 	// Inputs remain caller-owned, including after SDK shutdown.
@@ -714,5 +721,440 @@ func TestCollaborationAliasAcrossReplacement(t *testing.T) {
 	entries := o.Ledger().Entries()
 	if len(entries) != 2 || entries[0].Participant != "builder" || entries[1].Participant != "builder" || entries[0].AgentID == entries[1].AgentID {
 		t.Fatal(entries)
+	}
+}
+
+func TestCollaborationSameAgentQueuedDeadlineReleasesCapacity(t *testing.T) {
+	started := make(chan string, 4)
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	o, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
+		started <- r.Prompt
+		if r.Prompt == "first" {
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return Response{Text: "first partial", Accounting: testAccounting()}, ctx.Err()
+			}
+		}
+		accounting := testAccounting()
+		accounting.Cumulative = true
+		if r.Prompt == "first" || r.Prompt == "third" {
+			tokens := 200
+			if r.Prompt == "third" {
+				tokens = 300
+			}
+			accounting.Usage = []byte(fmt.Sprintf(`{"input_tokens":%d,"cached_input_tokens":10,"cache_write_input_tokens":5,"output_tokens":20,"reasoning_output_tokens":5}`, tokens))
+		}
+		return Response{Text: r.Prompt, Accounting: accounting}, nil
+	}))
+	input := make(chan Work, 4)
+	h := newCollaborationTest(t, CollaborationOptions{Work: input, MaxPending: 2, WorkTimeout: 3 * time.Second})
+	attachTest(t, h, "p", a)
+	input <- Work{ID: "seed", Goal: "seed", Assignee: "p"}
+	collabReceive(t, h.Admissions())
+	collabReceive(t, h.Outcomes())
+	if collabReceive(t, started) != "seed" {
+		t.Fatal("wrong baseline seed")
+	}
+	input <- Work{ID: "first", Goal: "first", Assignee: "p"}
+	collabReceive(t, h.Admissions())
+	collabReceive(t, started)
+	input <- Work{ID: "expires", Goal: "expires", Assignee: "p", Limits: WorkLimits{Timeout: 30 * time.Millisecond}}
+	if !collabReceive(t, h.Admissions()).Admitted {
+		t.Fatal("deadline work not admitted")
+	}
+	var expired WorkOutcome
+	select {
+	case expired = <-h.Outcomes():
+	case <-time.After(400 * time.Millisecond):
+		t.Fatal("queued deadline did not settle while the earlier backend remained running")
+	}
+	if expired.WorkID != "expires" || expired.State != "cancelled" || !errors.Is(expired.Outcome.Err, context.DeadlineExceeded) || expired.Outcome.Result.TaskID == "" {
+		t.Fatal(expired)
+	}
+	status := a.Status()
+	if status.Running != 1 || status.Queued != 0 || status.Finalizing != 0 {
+		t.Fatal(status)
+	}
+	snapshot := h.Snapshot()
+	if snapshot.Work[1].Outcome != nil || snapshot.Work[2].Outcome == nil {
+		t.Fatal("wrong work settled", snapshot)
+	}
+	input <- Work{ID: "third", Goal: "third", Assignee: "p"}
+	if receipt := collabReceive(t, h.Admissions()); !receipt.Admitted {
+		t.Fatal("cancelled queue item retained pending capacity", receipt)
+	}
+	collabEventually(t, func() bool { return a.Status().Queued == 1 })
+	releaseOnce.Do(func() { close(release) })
+	close(input)
+	collabDone(t, h.Done())
+	if collabReceive(t, started) != "third" {
+		t.Fatal("cancelled queued work entered backend")
+	}
+	select {
+	case extra := <-started:
+		t.Fatal("unexpected native run", extra)
+	default:
+	}
+	entries := o.Ledger().Entries()
+	if len(entries) != 4 {
+		t.Fatal("accounting not committed once", entries)
+	}
+	for _, row := range h.Snapshot().Work {
+		if row.WorkID == "third" || row.WorkID == "first" {
+			models := row.Outcome.Outcome.Result.Cost.Models
+			if len(models) != 1 || models[0].Input == nil || *models[0].Input != 100 {
+				t.Fatal("queued cancellation changed cumulative native baseline", models)
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, entry := range entries {
+		if seen[entry.TaskID] {
+			t.Fatal("duplicate accounting", entry)
+		}
+		seen[entry.TaskID] = true
+	}
+	queued := map[string]bool{}
+	terminal := map[string]int{}
+	for event := range h.Events() {
+		if event.Type == "task.queued" {
+			queued[event.TaskID] = true
+		}
+		if event.Type == "task.completed" || event.Type == "task.cancelled" {
+			if !queued[event.TaskID] {
+				t.Fatal("terminal overtook queued publication", event)
+			}
+			terminal[event.TaskID]++
+		}
+	}
+	if len(terminal) != 4 {
+		t.Fatal(terminal)
+	}
+	for _, count := range terminal {
+		if count != 1 {
+			t.Fatal(terminal)
+		}
+	}
+}
+
+func TestCollaborationRunningDeadlinePreservesSettlement(t *testing.T) {
+	started, cancelled := make(chan struct{}), make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	o, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
+		close(started)
+		<-ctx.Done()
+		close(cancelled)
+		select {
+		case <-release:
+		case <-time.After(time.Second):
+			return Response{}, errors.New("test settlement barrier timed out")
+		}
+		return Response{Text: "late partial", Accounting: testAccounting()}, ctx.Err()
+	}))
+	input := make(chan Work, 1)
+	h := newCollaborationTest(t, CollaborationOptions{Work: input, WorkTimeout: 30 * time.Millisecond})
+	attachTest(t, h, "p", a)
+	input <- Work{ID: "running", Goal: "running", Assignee: "p"}
+	collabReceive(t, h.Admissions())
+	collabDone(t, started)
+	collabDone(t, cancelled)
+	if h.Snapshot().Work[0].Outcome != nil || len(o.Ledger().Entries()) != 0 {
+		t.Fatal("running outcome published before backend settlement")
+	}
+	releaseOnce.Do(func() { close(release) })
+	close(input)
+	collabDone(t, h.Done())
+	outcome := collabReceive(t, h.Outcomes())
+	if outcome.State != "cancelled" || outcome.Outcome.Result.Text != "late partial" || outcome.Outcome.Result.Cost.EstimatedUSD == nil || len(o.Ledger().Entries()) != 1 {
+		t.Fatal(outcome)
+	}
+}
+
+func TestCollaborationOverflowCancelsRunningAndQueued(t *testing.T) {
+	for _, output := range []string{"admission", "outcome", "event"} {
+		t.Run(output, func(t *testing.T) {
+			entered := make(chan struct{})
+			emitOverflow := make(chan struct{})
+			var calls atomic.Int32
+			o, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, emit func(Event)) (Response, error) {
+				calls.Add(1)
+				if r.Prompt != "running" {
+					return Response{Text: r.Prompt, Accounting: testAccounting()}, nil
+				}
+				close(entered)
+				if output == "event" {
+					select {
+					case <-emitOverflow:
+						emit(Event{Type: "model.progress"})
+					case <-ctx.Done():
+					}
+				}
+				<-ctx.Done()
+				return Response{Text: "running partial", Accounting: testAccounting()}, ctx.Err()
+			}))
+			input := make(chan Work, 4)
+			options := CollaborationOptions{Work: input, WorkTimeout: 3 * time.Second}
+			if output == "admission" {
+				options.AdmissionCapacity = 2
+			}
+			if output == "outcome" {
+				options.OutcomeCapacity = 1
+			}
+			if output == "event" {
+				options.EventCapacity = 3
+			}
+			h := newCollaborationTest(t, options)
+			attachTest(t, h, "p", a)
+			if output == "outcome" {
+				input <- Work{ID: "seed", Goal: "seed", Assignee: "p"}
+				collabReceive(t, h.Admissions())
+				collabEventually(t, func() bool { return h.Snapshot().Work[0].Outcome != nil })
+			}
+			input <- Work{ID: "running", Goal: "running", Assignee: "p"}
+			if output != "admission" {
+				collabReceive(t, h.Admissions())
+			}
+			collabDone(t, entered)
+			input <- Work{ID: "successor", Goal: "must not run", Assignee: "p"}
+			if output != "admission" {
+				collabReceive(t, h.Admissions())
+			}
+			collabEventually(t, func() bool { return a.Status().Queued == 1 })
+			switch output {
+			case "admission":
+				input <- Work{ID: "trigger", Goal: "must not run either", Assignee: "p"}
+			case "outcome":
+				triggerCtx, cancelTrigger := context.WithCancel(context.Background())
+				defer cancelTrigger()
+				input <- Work{ID: "trigger", Goal: "must not run either", Assignee: "p", Context: triggerCtx}
+				collabReceive(t, h.Admissions())
+				collabEventually(t, func() bool { return a.Status().Queued == 2 })
+				cancelTrigger()
+			case "event":
+				close(emitOverflow)
+			}
+			collabDone(t, h.Done())
+			if !errors.Is(h.Err(), ErrCollaborationOverflow) {
+				t.Fatal(h.Err())
+			}
+			want := 3
+			if output == "outcome" {
+				want = 4
+			}
+			if output == "event" {
+				want = 2
+			}
+			snapshot := h.Snapshot()
+			if len(snapshot.Work) != want || len(snapshot.Participants) != 0 {
+				t.Fatal(snapshot)
+			}
+			for _, row := range snapshot.Work {
+				if row.Outcome == nil {
+					t.Fatal("lost admitted terminal", row)
+				}
+				if row.WorkID != "seed" && row.State != "cancelled" {
+					t.Fatal("overflow did not cancel unfinished work", row)
+				}
+				if row.WorkID == "running" && (row.Outcome.Outcome.Result.Text != "running partial" || row.Outcome.Outcome.Result.Cost.EstimatedUSD == nil) {
+					t.Fatal("lost running partial result/accounting", row)
+				}
+			}
+			nativeWant := int32(1)
+			if output == "outcome" {
+				nativeWant = 2
+			}
+			if calls.Load() != nativeWant {
+				t.Fatal("queued successor entered backend", calls.Load())
+			}
+			entries := o.Ledger().Entries()
+			if len(entries) != want {
+				t.Fatal("missing/duplicate accounting", entries)
+			}
+			seen := map[string]bool{}
+			for _, entry := range entries {
+				if seen[entry.TaskID] {
+					t.Fatal("duplicate task accounting", entry)
+				}
+				seen[entry.TaskID] = true
+			}
+			if status := a.Status(); status.Queued != 0 || status.Running != 0 || status.Finalizing != 0 || status.Closed {
+				t.Fatal(status)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			task, err := a.Message(ctx, "borrowed agent remains usable")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := task.Wait(ctx); err != nil {
+				t.Fatal(err)
+			}
+			close(input)
+		})
+	}
+}
+
+func TestCollaborationAgentCloseWaitsForRetiredAccounting(t *testing.T) {
+	entered, retiring, backendClosed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	var callbackTimedOut atomic.Bool
+	backend := &lifecycleBackend{backendFunc: backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
+		close(entered)
+		<-ctx.Done()
+		return Response{Text: "partial", Accounting: testAccounting()}, ctx.Err()
+	}), close: func(context.Context, string) error { close(backendClosed); return nil }}
+	o, a := collaborationFixture(t, backend, func(e Event) {
+		if e.WorkID == "retired" && e.Type == "task.cancelled" {
+			close(retiring)
+			select {
+			case <-release:
+			case <-time.After(time.Second):
+				callbackTimedOut.Store(true)
+			}
+		}
+	})
+	input := make(chan Work, 2)
+	h := newCollaborationTest(t, CollaborationOptions{Work: input, WorkTimeout: 3 * time.Second})
+	attachTest(t, h, "p", a)
+	input <- Work{ID: "running", Goal: "running", Assignee: "p"}
+	collabReceive(t, h.Admissions())
+	collabDone(t, entered)
+	input <- Work{ID: "retired", Goal: "must not run", Assignee: "p", Limits: WorkLimits{Timeout: 30 * time.Millisecond}}
+	collabReceive(t, h.Admissions())
+	collabDone(t, retiring)
+	closed := make(chan struct{})
+	go func() { _ = a.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("Agent.Close returned before retired terminal publication")
+	case <-backendClosed:
+		t.Fatal("backend released before retired terminal publication")
+	case <-time.After(40 * time.Millisecond):
+	}
+	releaseOnce.Do(func() { close(release) })
+	collabDone(t, closed)
+	collabDone(t, backendClosed)
+	close(input)
+	collabDone(t, h.Done())
+	if callbackTimedOut.Load() || len(o.Ledger().Entries()) != 2 || len(a.Results()) != 2 {
+		t.Fatal("retirement did not settle exactly once")
+	}
+}
+
+func TestCollaborationQueuedCancellationWaitsForAcceptanceCallback(t *testing.T) {
+	entered, queued := make(chan struct{}), make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	defer releaseOnce.Do(func() { close(release) })
+	var returned, terminalOvertook, callbackTimedOut atomic.Bool
+	var calls atomic.Int32
+	o, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
+		calls.Add(1)
+		close(entered)
+		<-ctx.Done()
+		return Response{Text: "partial", Accounting: testAccounting()}, ctx.Err()
+	}), func(e Event) {
+		if e.WorkID != "queued" {
+			return
+		}
+		if e.Type == "task.queued" {
+			close(queued)
+			select {
+			case <-release:
+			case <-time.After(time.Second):
+				callbackTimedOut.Store(true)
+			}
+			returned.Store(true)
+		}
+		if e.Type == "task.cancelled" && !returned.Load() {
+			terminalOvertook.Store(true)
+		}
+	})
+	input := make(chan Work, 2)
+	h := newCollaborationTest(t, CollaborationOptions{Work: input, WorkTimeout: 3 * time.Second})
+	attachTest(t, h, "p", a)
+	input <- Work{ID: "running", Goal: "running", Assignee: "p"}
+	collabReceive(t, h.Admissions())
+	collabDone(t, entered)
+	input <- Work{ID: "queued", Goal: "must not run", Assignee: "p", Limits: WorkLimits{Timeout: 30 * time.Millisecond}}
+	collabReceive(t, h.Admissions())
+	collabDone(t, queued)
+	closed := make(chan struct{})
+	go func() { _ = h.Close(); close(closed) }()
+	select {
+	case <-closed:
+		t.Fatal("close passed the acceptance callback")
+	case <-time.After(40 * time.Millisecond):
+	}
+	if h.Snapshot().Work[1].Outcome != nil {
+		t.Fatal("terminal overtook queued callback")
+	}
+	releaseOnce.Do(func() { close(release) })
+	collabDone(t, closed)
+	if !returned.Load() || terminalOvertook.Load() || callbackTimedOut.Load() || calls.Load() != 1 || len(o.Ledger().Entries()) != 2 {
+		t.Fatal("queued publication or accounting contract failed")
+	}
+	close(input)
+}
+
+func TestCollaborationCancelledQueueDequeueRaces(t *testing.T) {
+	for i := 0; i < 40; i++ {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		o, a := collaborationFixture(t, backendFunc(func(ctx context.Context, r Request, _ func(Event)) (Response, error) {
+			if r.Prompt == "first" {
+				close(started)
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
+			}
+			return Response{Text: r.Prompt, Accounting: testAccounting()}, ctx.Err()
+		}))
+		input := make(chan Work, 2)
+		h := newCollaborationTest(t, CollaborationOptions{Work: input, WorkTimeout: time.Second})
+		attachTest(t, h, "p", a)
+		input <- Work{ID: "first", Goal: "first", Assignee: "p"}
+		collabReceive(t, h.Admissions())
+		collabDone(t, started)
+		ctx, cancel := context.WithCancel(context.Background())
+		input <- Work{ID: "racing", Goal: "second", Assignee: "p", Context: ctx}
+		collabReceive(t, h.Admissions())
+		collabEventually(t, func() bool { return a.Status().Queued == 1 })
+		close(input)
+		wave := make(chan struct{})
+		finished := make(chan struct{}, 2)
+		go func() { <-wave; close(release); finished <- struct{}{} }()
+		go func() { <-wave; cancel(); finished <- struct{}{} }()
+		close(wave)
+		collabReceive(t, finished)
+		collabReceive(t, finished)
+		collabDone(t, h.Done())
+		entries := o.Ledger().Entries()
+		results := a.Results()
+		if len(entries) != 2 || len(results) != 2 || len(h.Snapshot().Work) != 2 {
+			t.Fatal("lost/duplicate terminal accounting", entries, results)
+		}
+		seen := map[string]bool{}
+		for _, entry := range entries {
+			if seen[entry.TaskID] {
+				t.Fatal("double accounting", entry)
+			}
+			seen[entry.TaskID] = true
+		}
+		if status := a.Status(); status.Queued != 0 || status.Running != 0 || status.Finalizing != 0 {
+			t.Fatal(status)
+		}
+		if err := collabClose(t, h); err != nil {
+			t.Fatal(err)
+		}
+		runtime.KeepAlive(a)
 	}
 }

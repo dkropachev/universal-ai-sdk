@@ -36,7 +36,7 @@ A message's context controls queued and running work. A wait's context stops onl
 
 `team.Run(ctx, name, prompt)` uses an orchestrator-owned instance for that name and waits for one message. `Parallel(ctx, tasks...)` submits in input order and returns all outcomes in input order. A failure does not cancel siblings. Explicit `Start` instances and wrapper instances have separate conversations. Initialization failure rejects the submission before any task is accepted.
 
-Set `Options.QueueCapacity` to a positive value to bound queued messages **per instance**; zero keeps the unlimited default. The bound includes the head while it waits for execution capacity, and excludes turns holding execution slots or finalizing their outcome. Submission is fail-fast: `errors.Is(err, agents.ErrQueueFull)` identifies rejection before a task, handle, or ledger row exists. A canceled accepted message retains its place and queue capacity until FIFO processing records its cancellation. A string message submitted with an already-canceled context is still accepted for accounting when capacity is available; a full queue rejects it. `Run` and `Parallel` expose the same submission errors. Content submissions also require successful validation and snapshot preparation before acceptance.
+Set `Options.QueueCapacity` to a positive value to bound queued messages **per instance**; zero keeps the unlimited default. The bound includes the head while it waits for execution capacity, and excludes turns holding execution slots or finalizing their outcome. Submission is fail-fast: `errors.Is(err, agents.ErrQueueFull)` identifies rejection before a task, handle, or ledger row exists. For ordinary submissions, a canceled accepted message retains its place and queue capacity until FIFO processing records its cancellation. A string message submitted with an already-canceled context is still accepted for accounting when capacity is available; a full queue rejects it. `Run` and `Parallel` expose the same submission errors. Content submissions also require successful validation and snapshot preparation before acceptance.
 
 `Options.ProviderConcurrency` adds positive limits by provider, for example `map[agents.Provider]int{agents.Codex: 2, agents.Claude: 1}`. Omitted providers have no extra cap. Provider and global capacity are granted together; provider-blocked work reserves no global slot. Admission follows arrival order among eligible instance heads, while provider-blocked heads can be bypassed. Each instance keeps its own FIFO order; cross-instance submission order is not promised. Limits cover turns, including streamed-output completion and output validation, rather than agent initialization or idle harnesses.
 
@@ -396,8 +396,12 @@ default to 32/32/128, configured with `AdmissionCapacity`, `OutcomeCapacity`, an
 `EventCapacity`. All capacities must be positive or zero for defaults. Each work
 item has a finite lifetime including agent queue and global/provider admission
 waits: `WorkTimeout` defaults to five minutes; a work-specific timeout may shorten
-that limit. Coordination waits never reserve native execution capacity, including
-with global concurrency one.
+that limit. A cancelled collaboration message still in its agent's queue is
+removed and records its terminal outcome without waiting for an earlier native
+turn; remaining turns retain their order. An already running turn must finish
+cooperative cancellation and accounting so its partial result is preserved.
+Coordination waits never reserve native execution capacity, including with global
+concurrency one.
 
 A full SDK output fails the collaboration with `ErrCollaborationOverflow`, stops
 intake and cancels pending/running work. No output consumer is required for

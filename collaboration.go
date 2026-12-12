@@ -427,6 +427,13 @@ func (h *Collaboration) execute(ctx context.Context, w *collaborationWork, lease
 	task, err := lease.agent.c.submitOwned(ctx, w.row.Goal, nil, MessageOptions{Correlation: w.row.Correlation}, h, h.emit)
 	var result Result
 	if err == nil {
+		select {
+		case <-task.done:
+		case <-ctx.Done():
+			// Expired work still waiting behind another turn can settle now.
+			// If already dequeued, retain the actual backend result/accounting.
+			lease.agent.c.cancelQueued(task)
+		}
 		result, err = task.Wait(context.Background())
 	}
 	h.mu.Lock()
