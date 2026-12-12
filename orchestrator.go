@@ -49,14 +49,15 @@ type TaskHandle struct {
 }
 
 type message struct {
-	ctx      context.Context
-	cancel   context.CancelFunc
-	stop     func() bool
-	prompt   string
-	content  []ContentBlock
-	id       string
-	accepted time.Time
-	handle   *TaskHandle
+	correlation Correlation
+	ctx         context.Context
+	cancel      context.CancelFunc
+	stop        func() bool
+	prompt      string
+	content     []ContentBlock
+	id          string
+	accepted    time.Time
+	handle      *TaskHandle
 }
 
 type controller struct {
@@ -280,6 +281,13 @@ func (c *controller) submit(ctx context.Context, prompt string) (*TaskHandle, er
 }
 
 func (c *controller) submitContent(ctx context.Context, prompt string, blocks []ContentBlock) (*TaskHandle, error) {
+	return c.submitOptions(ctx, prompt, blocks, MessageOptions{})
+}
+
+func (c *controller) submitOptions(ctx context.Context, prompt string, blocks []ContentBlock, options MessageOptions) (*TaskHandle, error) {
+	if err := options.Correlation.validate(); err != nil {
+		return nil, err
+	}
 	var content []ContentBlock
 	if blocks != nil {
 		if prompt != "" {
@@ -290,7 +298,7 @@ func (c *controller) submitContent(ctx context.Context, prompt string, blocks []
 		if err != nil {
 			return nil, err
 		}
-		if err := checkBackendContent(c.team.backend, Request{AgentID: c.id, Agent: c.config, Content: content}); err != nil {
+		if err := checkBackendContent(c.team.backend, Request{Correlation: options.Correlation, AgentID: c.id, Agent: c.config, Content: content}); err != nil {
 			return nil, err
 		}
 	} else if strings.TrimSpace(prompt) == "" {
@@ -301,13 +309,14 @@ func (c *controller) submitContent(ctx context.Context, prompt string, blocks []
 	if c.closed {
 		return nil, ErrClosed
 	}
-	if err := c.team.work.accept(c.work); err != nil {
+	id := newID()
+	if err := c.team.work.accept(c.work, id, options.Correlation); err != nil {
 		return nil, err
 	}
 	workCtx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(c.ctx, cancel)
 	h := &TaskHandle{done: make(chan struct{})}
-	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: newID(), accepted: time.Now().UTC(), handle: h}
+	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h}
 	c.handles = append(c.handles, h)
 	c.queue = append(c.queue, m)
 	select {
@@ -446,7 +455,8 @@ func (c *controller) execute(m *message) {
 	defer m.cancel()
 	defer m.stop()
 	emit := func(e Event) {
-		e.TaskID, e.Agent, e.Provider = m.id, c.name, c.config.Provider
+		e.TaskID, e.AgentID, e.Agent, e.Provider = m.id, c.id, c.name, c.config.Provider
+		e.Correlation = m.correlation
 		if c.team.onEvent != nil {
 			c.team.onEvent(e)
 		}
@@ -460,12 +470,12 @@ func (c *controller) execute(m *message) {
 	var reservation *spendingReservation
 	limited := len(c.team.work.spending.scopes(c.name)) > 0
 	if runErr == nil {
-		reservation, runErr = c.team.work.acquire(m.ctx, c.work)
+		reservation, runErr = c.team.work.acquire(m.ctx, c.work, m.id)
 		ran = runErr == nil
 	}
 	if ran {
 		func() {
-			defer func() { c.team.work.finalize(c.work, true, reservation, cost, invoked) }()
+			defer func() { c.team.work.finalize(c.work, m.id, true, reservation, cost, invoked) }()
 			if runErr = m.ctx.Err(); runErr != nil {
 				return
 			}
@@ -478,7 +488,7 @@ func (c *controller) execute(m *message) {
 				}
 			}
 			invoked = true
-			response, runErr = c.team.backend.Run(m.ctx, Request{AgentID: c.id, Agent: copyConfig(c.config), Prompt: m.prompt, Content: copyContent(m.content)}, emit)
+			response, runErr = c.team.backend.Run(m.ctx, Request{Correlation: m.correlation, TaskID: m.id, AgentID: c.id, Agent: copyConfig(c.config), Prompt: m.prompt, Content: copyContent(m.content)}, emit)
 			cost = estimate(response.Accounting, c.baseline, c.ran, c.config, c.team.prices)
 			c.baseline = clone(response.Accounting)
 			c.ran = true
@@ -493,7 +503,7 @@ func (c *controller) execute(m *message) {
 			}
 		}()
 	} else {
-		c.team.work.finalize(c.work, false, nil, cost, false)
+		c.team.work.finalize(c.work, m.id, false, nil, cost, false)
 	}
 	if !c.ran || cost.AppliedRates == nil {
 		cost = estimate(nil, nil, false, c.config, c.team.prices)
@@ -516,9 +526,10 @@ func (c *controller) execute(m *message) {
 	if m.ctx.Err() != nil {
 		status = "cancelled"
 	}
+	cost.Correlation, cost.AgentID = m.correlation, c.id
 	cost.TaskID, cost.RunID, cost.Agent, cost.Provider, cost.Billing = m.id, c.team.runID, c.name, c.config.Provider, c.config.Billing
 	cost.StartedAt, cost.FinishedAt, cost.Status = m.accepted, time.Now().UTC(), status
-	result := Result{TaskID: m.id, Agent: c.name, Provider: c.config.Provider, Text: response.Text, Structured: response.Structured, Cost: cost}
+	result := Result{Correlation: m.correlation, AgentID: c.id, TaskID: m.id, Agent: c.name, Provider: c.config.Provider, Text: response.Text, Structured: response.Structured, Cost: cost}
 	if err := c.team.ledger.Record(cost); err != nil {
 		runErr = errors.Join(runErr, fmt.Errorf("persist spending: %w", err))
 	}
@@ -532,7 +543,7 @@ func (c *controller) execute(m *message) {
 		runErr = errors.Join(&Error{Kind: ErrInterrupted, Provider: safeProvider(c.config.Provider), Operation: "message"}, runErr)
 	}
 	m.handle.outcome = Outcome{Result: result, Err: runErr}
-	c.team.work.complete(c.work, m.handle.done)
+	c.team.work.complete(c.work, m.id, m.handle.done)
 }
 
 func (o *Orchestrator) wrapper(ctx context.Context, name string) (*controller, error) {

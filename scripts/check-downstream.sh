@@ -45,6 +45,12 @@ func main(){
  if outcomes:=rich.ParallelContent(ctx,agents.ContentTask{Agent:"builder",Content:blocks});outcomes[0].Err!=nil{panic(outcomes[0].Err)}
  owned,err:=rich.Start(ctx,"builder");if err!=nil{panic(err)};defer owned.Close()
  contentHandle,err:=owned.MessageContent(ctx,blocks...);if err!=nil{panic(err)};if _,err:=contentHandle.Wait(ctx);err!=nil{panic(err)}
+ correlation:=agents.Correlation{CollaborationID:"room",WorkID:"work",Participant:"builder"}
+ correlated,err:=a.MessageWithOptions(ctx,"correlated",agents.MessageOptions{Correlation:correlation});if err!=nil{panic(err)}
+ result,err:=correlated.Wait(ctx);if err!=nil{panic(err)}
+ if result.AgentID!=a.Status().AgentID||result.Correlation!=correlation||result.Cost.Correlation!=correlation{panic("invalid correlation")}
+ if summary:=team.Ledger().SummaryFor(agents.SpendingFilter{AgentID:result.AgentID,Correlation:correlation});summary.Tasks!=1{panic("invalid correlation filter")}
+ contentCorrelated,err:=owned.MessageContentWithOptions(ctx,agents.MessageOptions{Correlation:correlation},blocks...);if err!=nil{panic(err)};if _,err:=contentCorrelated.Wait(ctx);err!=nil{panic(err)}
  limited,err:=agents.New(agents.Options{Backend:backend{},Agents:map[string]agents.AgentConfig{"builder":{Provider:agents.Codex}},SpendingLimits:&agents.SpendingLimits{Run:&agents.SpendingLimit{LimitUSD:1,ReservationUSD:0.1,Valuation:agents.ReportedValuation,UnknownCost:agents.DenyUnknownCost}}});if err!=nil{panic(err)};defer limited.Close()
  eligibility,err:=limited.SpendingEligibility("builder");if err!=nil||!eligibility.Eligible||eligibility.Run.ReservedUSD!=0{panic("invalid spending snapshot")}
  if _,err:=limited.Run(ctx,"builder","unknown cost");err!=nil{panic(err)}
