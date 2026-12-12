@@ -566,6 +566,10 @@ func (c *controller) execute(m *message) {
 					return
 				}
 			}
+			if runErr = c.rememberChildOrigin(m); runErr != nil {
+				c.failChildObservation(runErr)
+				return
+			}
 			invoked = true
 			response, runErr = c.team.backend.Run(m.ctx, Request{Correlation: m.correlation, TaskID: m.id, AgentID: c.id, Agent: copyConfig(c.config), Prompt: m.prompt, Content: copyContent(m.content)}, emit)
 			cost = estimate(response.Accounting, c.baseline, c.ran, c.config, c.team.prices)

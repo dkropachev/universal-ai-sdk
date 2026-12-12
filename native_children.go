@@ -211,10 +211,16 @@ func (a *Agent) NativeChildren() (NativeChildSnapshot, error) {
 	return a.c.nativeChildSnapshot()
 }
 
+type childOriginLease struct {
+	lease       *collaborationLease
+	correlation Correlation
+}
+
 type controllerChildren struct {
 	mu       sync.Mutex
 	snapshot NativeChildSnapshot
 	delivery *streamDelivery
+	origins  map[string]childOriginLease
 }
 
 func (c *controller) nativeChildSnapshot() (NativeChildSnapshot, error) {
@@ -355,15 +361,53 @@ func sortedChildren(rows map[string]*nativeChildRecord) []NativeChild {
 	return out
 }
 
+// Remember the SDK execution's exact membership, not just public sender fields.
+// Expired memberships can be discarded: their children remain instance-visible
+// but must never enter a later lease, even for the same instance and alias.
+func (c *controller) rememberChildOrigin(m *message) error {
+	stamp, ok := m.ctx.Value(collaborationExecutionKey{}).(collaborationExecution)
+	if !ok || stamp.controller != c || stamp.membership == nil || stamp.taskID != m.id || stamp.correlation != m.correlation {
+		return nil
+	}
+	c.children.mu.Lock()
+	defer c.children.mu.Unlock()
+	if c.children.delivery == nil {
+		return nil
+	}
+	if c.children.origins == nil {
+		c.children.origins = make(map[string]childOriginLease)
+	}
+	for task, origin := range c.children.origins {
+		if origin.lease.context.Err() != nil {
+			delete(c.children.origins, task)
+		}
+	}
+	if len(c.children.origins) >= nativeOriginLimit {
+		return ErrNativeChildOverflow
+	}
+	c.children.origins[m.id] = childOriginLease{lease: stamp.membership, correlation: stamp.correlation}
+	return nil
+}
+func (c *controller) childEventLease(e Event) *collaborationLease {
+	c.children.mu.Lock()
+	defer c.children.mu.Unlock()
+	origin := c.children.origins[e.TaskID]
+	if origin.correlation != e.Correlation {
+		return nil
+	}
+	return origin.lease
+}
+
 // Late child events are routed only to the still-current lease and its original
 // admitted work. Unknown attribution is visible on the agent, never rebranded as
 // the collaboration's current work or a replacement instance.
 func (h *Collaboration) nativeChildEvent(c *controller, e Event) {
+	origin := c.childEventLease(e)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	lease := h.leases[e.Participant]
 	work := h.byID[e.WorkID]
-	if h.finished || e.CollaborationID != h.id || lease == nil || lease.agent.c != c || work == nil || work.row.AgentID != c.id || work.row.Participant != e.Participant {
+	if h.finished || e.CollaborationID != h.id || lease == nil || origin != lease || lease.agent.c != c || work == nil || work.row.AgentID != c.id || work.row.Participant != e.Participant {
 		return
 	}
 	e.Data = append([]byte(nil), e.Data...)

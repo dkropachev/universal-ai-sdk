@@ -221,6 +221,9 @@ func TestNativeChildrenOverflowRetainsSnapshotAndCancelsCollaboration(t *testing
 	if !errors.Is(h.Err(), ErrBackpressure) {
 		t.Fatalf("overflow: %v", h.Err())
 	}
+	if a.Status().Closed {
+		t.Fatal("delivery overflow closed borrowed agent")
+	}
 	s, err := a.NativeChildren()
 	if err != nil || !s.ObservationLost || !errors.Is(s.Err, ErrBackpressure) || len(s.Children) != 1 || !s.Children[0].Terminal {
 		t.Fatalf("snapshot: %+v %v", s, err)
@@ -351,4 +354,45 @@ func TestNativeChildCallbackCanReadSnapshot(t *testing.T) {
 	if s := collabReceive(t, seen); len(s.Children) != 1 {
 		t.Fatal(s)
 	}
+}
+
+func TestNativeChildLateEventCannotEnterReattachedMembership(t *testing.T) {
+	b := newChildBackend()
+	_, a := collaborationFixture(t, b)
+	defer runtime.KeepAlive(a)
+	input := make(chan Work, 1)
+	h := newCollaborationTest(t, CollaborationOptions{Work: input})
+	attachTest(t, h, "p", a)
+	input <- Work{ID: "old", Goal: "done", Assignee: "p"}
+	collabReceive(t, h.Admissions())
+	out := collabReceive(t, h.Outcomes())
+	e := Event{Type: EventNativeChild, AgentID: a.Status().AgentID, TaskID: out.Outcome.Result.TaskID, Correlation: out.Correlation, Data: json.RawMessage(`{"kind":"progress"}`)}
+	h.mu.Lock()
+	before := len(h.events)
+	h.mu.Unlock()
+	h.nativeChildEvent(a.c, e)
+	h.mu.Lock()
+	after := len(h.events)
+	h.mu.Unlock()
+	if after != before+1 {
+		t.Fatal("matching original membership lost event")
+	}
+	if err := h.Detach("p"); err != nil {
+		t.Fatal(err)
+	}
+	attachTest(t, h, "p", a)
+	h.mu.Lock()
+	before = len(h.events)
+	h.mu.Unlock()
+	h.nativeChildEvent(a.c, e)
+	h.mu.Lock()
+	after = len(h.events)
+	h.mu.Unlock()
+	if after != before {
+		t.Fatal("old child entered reattached membership")
+	}
+	close(input)
+	collabDone(t, h.Done())
+	// Closed collaboration output must also safely reject late updates.
+	h.nativeChildEvent(a.c, e)
 }
