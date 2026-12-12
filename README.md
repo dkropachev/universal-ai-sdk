@@ -561,3 +561,90 @@ schemas, so they do not invalidate a prompt cache through tool-definition change
 Changing definitions requires a newly prepared replacement instance and can
 invalidate the native provider's prompt cache; this API does not promise cache
 retention across definition changes.
+
+### Host-reviewed peer routing
+
+Set `CollaborationOptions.Peers` to enable bounded peer proposals, decisions and
+receipts. Install `CollaborationPeerOperation()` through `handle.Tools(alias,
+operation)` or `NewCollaborationBridge(operation)` before starting agents. Both
+construction orders keep the advertised schema fixed. These operations require a
+trusted custom `Backend` invoking the installed tool with its original `Run`
+context. Bundled native HTTP tools return `ErrCollaborationOrigin`: endpoint
+credentials, model arguments and an active parent turn do not establish the
+originating work or native-child authority. Ordinary Go tools keep their contract.
+
+The fixed peer operation accepts either:
+
+```json
+{"action":"propose","key":"review-1","recipients":["reviewer"],"content":"Please check the result."}
+```
+
+or `{"action":"receive"}`. A proposal may use `"group":"reviewers"` instead
+of `recipients`. Host code configures groups with
+`handle.SetPeerGroup("reviewers", "reviewer", "tester")`. Group membership does
+not grant routing approval. Sender, instance, task and work identity are stamped
+by the SDK; identity fields in arguments are rejected. A repeated key within the
+same work, participant and instance returns the original proposal receipt when
+its content and targets match; conflicting retries return `ErrPeerConflict`.
+
+Read `handle.PeerProposals()` and send host decisions on the caller-owned
+`PeerOptions.Decisions` input. For example, approving a directed proposal uses
+its exact candidate aliases and a current room revision:
+
+```go
+proposal := <-handle.PeerProposals()
+decisions <- agents.PeerDecision{
+    ID:         "decision-1",
+    ProposalID: proposal.ProposalID,
+    WorkID:     proposal.WorkID,
+    Kind:       "approve",
+    Revision:   handle.Snapshot().Peers.Revision,
+    Recipients: []string{"reviewer"},
+}
+```
+
+Use `reject` without recipients or replacement content, or `redirect` with exact
+recipients and nonempty replacement content. An approval must match the frozen
+candidate set and current group membership. Stale room revisions, changed grants,
+wrong work IDs, detached instances and invalid recipients have no routing effect.
+After a group change, host code must explicitly review the current snapshot and
+redirect if it wants a different recipient set. An identical decision ID/payload
+is idempotent; a conflicting retry is recorded without repeating effects.
+Decisions govern delivery; they never finalize authoritative work status.
+
+Peer tools return immediately with proposal receipts and eligible inbox messages.
+They never wait for policy or another model and never acquire another execution
+slot. Delivery accepted during an active turn can appear at the next peer-tool
+boundary for the same work. If the turn ends first, the SDK queues one follow-up
+turn. A recipient busy with different work receives a separate queued turn, so
+accounting keeps the correct work identity. Ordinary tool output is unchanged;
+there is no immediate native interruption or speaker scheduler. Independent
+instances can progress concurrently while each instance runs one native turn at
+a time, including when the orchestrator concurrency is one.
+
+`PeerReceipts()` distinguishes approval and terminal routing results. Tool inbox
+delivery means a payload was returned through the tool, not that a model read or
+understood it. Follow-up turn results preserve partial output and accounting;
+inbox delivery uses the existing turn's accounting without creating another
+ledger entry. `Snapshot().Peers` retains copied proposals, decision attempts,
+redirections, immutable recipient instances, delivery IDs, modes, task IDs and
+terminal outcomes. Receipt/output loss does not erase these records or make a
+retry a new delivery.
+
+Proposal lifetimes are bounded by `PeerOptions.Timeout` and the original work
+lifetime. Pending routing can outlive the original conversation outcome without
+rewriting that outcome. `CancelWorkID` still cancels those routes after the
+original turn finishes. Nil decision input causes expiry; closing it rejects
+pending proposals and disables further proposals. Closing work input drains
+accepted work and routing. Close, cancellation and external agent closure settle
+routing and release borrowed agents without closing them automatically. Detach
+returns `ErrAgentBusy` while the participant owns unsettled peer routing.
+
+Peer keys, work IDs, aliases and group names used for routing are limited to
+256 UTF-8 bytes. Peer options bound pending and lifetime proposals, pending deliveries, recipients,
+content/reason bytes, retained decision attempts and SDK outputs. Saturation fails
+the collaboration explicitly with `ErrCollaborationOverflow`, cancels unfinished
+work and retains accepted terminal records in its snapshot. Oversized host input
+is rejected before retention. Read outputs or recover through the snapshot;
+submission and proposal receipts are separate from host approval. Caller inputs
+remain caller-owned, and SDK outputs close exactly once before `Done` closes.

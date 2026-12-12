@@ -26,6 +26,7 @@ var (
 // to 32 pending proposals, 128 lifetime proposals, 128 pending deliveries,
 // 32 recipients, 16 KiB content, 1024 decisions, 32 proposal outputs and 128
 // receipt outputs. Timeout defaults to one minute and cannot extend WorkTimeout.
+// Peer keys, work IDs, aliases and group names use at most 256 UTF-8 bytes.
 // Decisions belongs to the caller. A nil input never approves; a closed input
 // rejects pending proposals. Neither channel sends nor tool receipts mean approval.
 type PeerOptions struct {
@@ -341,6 +342,9 @@ func (h *Collaboration) peerInvocationLocked(ctx context.Context, inv Collaborat
 	state := c.collaborationTools
 	if c.closed || c.running == nil || c.running.id != inv.TaskID || c.running.ctx.Err() != nil || c.membership != lease || h.leases[inv.Participant] != lease || lease.context.Err() != nil || state == nil || !state.grants["peer"] || state.grantRevision != inv.GrantRevision || lease.revision != inv.MembershipRevision || c.id != inv.AgentID || stamp.correlation != inv.Correlation || inv.CollaborationID != h.id {
 		return ErrCollaborationTools
+	}
+	if len(inv.WorkID) > 256 || !peerName(inv.Participant) {
+		return &toolInputError{"peer correlation labels exceed the 256-byte limit"}
 	}
 	w := h.byID[inv.WorkID]
 	if w == nil || w.routeContext == nil || w.routeContext.Err() != nil {
@@ -679,7 +683,7 @@ func (h *Collaboration) peerDeliver(route *peerRoute, delivery *peerDelivery) {
 	payload := copyPeerDelivery(delivery.row)
 	h.mu.Unlock()
 	encoded, _ := json.Marshal(payload)
-	task, err := c.submitOwned(route.context, string(encoded), nil, MessageOptions{Correlation: payload.Correlation}, h, h.emit)
+	task, err := c.submitOwned(route.context, string(encoded), nil, MessageOptions{Correlation: payload.Correlation}, h, func(e Event) { h.peerEmit(delivery, e) })
 	var result Result
 	if err == nil {
 		select {
@@ -693,6 +697,9 @@ func (h *Collaboration) peerDeliver(route *peerRoute, delivery *peerDelivery) {
 	}
 	h.mu.Lock()
 	delivery.row.TaskID = result.TaskID
+	if errors.Is(err, ErrBackpressure) {
+		h.stopLocked(ErrCollaborationOverflow)
+	}
 	state := "completed"
 	if err != nil {
 		state = "failed"
@@ -795,4 +802,38 @@ func (h *Collaboration) peerSnapshotLocked() *PeerSnapshot {
 		snapshot.Decisions = append(snapshot.Decisions, copyPeerDecisionResult(result))
 	}
 	return snapshot
+}
+
+// peerEmit captures the controller-stamped task identity at acceptance, before
+// Backend.Run can begin. The normal emit path still owns event backpressure.
+func (h *Collaboration) peerEmit(delivery *peerDelivery, e Event) {
+	h.mu.Lock()
+	if e.AgentID == delivery.row.AgentID && e.Correlation == delivery.row.Correlation && e.TaskID != "" {
+		delivery.row.TaskID = e.TaskID
+		switch e.Type {
+		case "task.queued":
+			delivery.row.State = "queued"
+		case "task.started":
+			delivery.row.State = "running"
+		}
+	}
+	h.mu.Unlock()
+	h.emit(e)
+}
+
+// peerOwnsEventLocked supplies exact recipient-turn attribution to an optional
+// lifetime observer. The caller holds h.mu. A work ID or current instance alone
+// never proves ownership; the SDK-recorded task and original lease must match.
+func (h *Collaboration) peerOwnsEventLocked(c *controller, e Event) bool {
+	if h.peers == nil || e.TaskID == "" || e.AgentID != c.id || e.CollaborationID != h.id || h.byID[e.WorkID] == nil {
+		return false
+	}
+	for _, route := range h.peers.routes {
+		for _, d := range route.deliveries {
+			if d.row.TaskID == e.TaskID && d.row.AgentID == e.AgentID && d.row.Correlation == e.Correlation && d.lease.agent.c == c && h.leases[e.Participant] == d.lease {
+				return true
+			}
+		}
+	}
+	return false
 }

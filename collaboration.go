@@ -465,7 +465,8 @@ func (h *Collaboration) admit(proposal Work) {
 		workCtx, cancel := context.WithTimeout(parent, timeout)
 		w := &collaborationWork{row: CollaborationWork{Correlation: correlation, Goal: proposal.Goal, AgentID: lease.agent.c.id, State: "admitted"}, cancel: cancel}
 		if h.peers != nil {
-			w.routeContext, w.routeCancel = context.WithTimeout(parent, timeout)
+			deadline, _ := workCtx.Deadline()
+			w.routeContext, w.routeCancel = context.WithDeadline(parent, deadline)
 		}
 		h.work = append(h.work, w)
 		h.byID[proposal.ID] = w

@@ -706,3 +706,109 @@ func TestPeerInboxClaimRacesTurnCompletion(t *testing.T) {
 		collabDone(t, f.h.Done())
 	}
 }
+
+func TestPeerFanoutPreflightHasNoPartialEffects(t *testing.T) {
+	f := newPeerFixture(t, 3, nil, false)
+	source := f.start(t, "atomic", "a")
+	peerPropose(t, source, "atomic", "b")
+	p := collabReceive(t, f.h.PeerProposals())
+	f.decisions <- PeerDecision{ID: "bad-target", ProposalID: p.ProposalID, WorkID: p.WorkID, Kind: "redirect", Revision: p.Revision, Recipients: []string{"b", "missing"}, Content: "must not deliver"}
+	collabEventually(t, func() bool { return len(f.h.Snapshot().Peers.Decisions) == 1 })
+	row := peerRouteSnapshot(t, f.h, p.ProposalID, false)
+	if row.State != "pending" || len(row.Deliveries) != 0 || !errors.Is(row.Decisions[0].Err, ErrCollaborationTools) {
+		t.Fatal(row)
+	}
+	select {
+	case extra := <-f.sessions:
+		t.Fatal("partial fanout escaped", extra.request)
+	default:
+	}
+	decision := peerDecisionFor(p, "reject", "reject")
+	decision.Recipients = nil
+	f.decisions <- decision
+	if row := peerRouteSnapshot(t, f.h, p.ProposalID, true); row.State != "rejected" {
+		t.Fatal(row)
+	}
+	finishPeerSession(source)
+}
+
+func TestPeerFullRecipientQueueFailsCollaboration(t *testing.T) {
+	f := newPeerFixture(t, 3, nil, false)
+	f.team.work.mu.Lock()
+	f.team.work.queueCapacity = 1
+	f.team.work.mu.Unlock()
+	source := f.start(t, "source", "a")
+	_ = f.start(t, "busy", "b")
+	f.work <- Work{ID: "queued", Goal: "source", Assignee: "b"}
+	if !collabReceive(t, f.h.Admissions()).Admitted {
+		t.Fatal("queued work rejected")
+	}
+	collabEventually(t, func() bool { return f.agents[1].Status().Queued == 1 })
+	peerPropose(t, source, "overflow", "b")
+	p := collabReceive(t, f.h.PeerProposals())
+	f.decisions <- peerDecisionFor(p, "approve", "approve")
+	collabDone(t, f.h.Done())
+	if !errors.Is(f.h.Err(), ErrCollaborationOverflow) {
+		t.Fatal(f.h.Err())
+	}
+	row := peerRouteSnapshot(t, f.h, p.ProposalID, true)
+	if len(row.Deliveries) != 1 || !errors.Is(row.Deliveries[0].Outcome.Err, ErrQueueFull) {
+		t.Fatal(row)
+	}
+	for _, w := range f.h.Snapshot().Work {
+		if w.Outcome == nil {
+			t.Fatal("lost work outcome", w)
+		}
+	}
+}
+
+func TestPeerRecipientEventProofIsExactAndExpiresWithLease(t *testing.T) {
+	f := newPeerFixture(t, 2, nil, false)
+	source := f.start(t, "event-work", "a")
+	peerPropose(t, source, "event", "b")
+	p := collabReceive(t, f.h.PeerProposals())
+	f.decisions <- peerDecisionFor(p, "approve", "approve")
+	target := collabReceive(t, f.sessions)
+	row := peerRouteSnapshot(t, f.h, p.ProposalID, false)
+	if row.Deliveries[0].TaskID != target.request.TaskID {
+		t.Fatal("task identity absent before native completion", row)
+	}
+	c := f.agents[1].c
+	valid := Event{Type: "native.child", TaskID: target.request.TaskID, AgentID: target.request.AgentID, Correlation: target.request.Correlation}
+	check := func(e Event) bool { f.h.mu.Lock(); defer f.h.mu.Unlock(); return f.h.peerOwnsEventLocked(c, e) }
+	if !check(valid) {
+		t.Fatal("recipient proof rejected")
+	}
+	wrong := valid
+	wrong.TaskID = source.request.TaskID
+	if check(wrong) {
+		t.Fatal("accepted source task as recipient proof")
+	}
+	wrong = valid
+	wrong.WorkID = "other-work"
+	if check(wrong) {
+		t.Fatal("accepted wrong work")
+	}
+	wrong = valid
+	wrong.Participant = "c"
+	if check(wrong) {
+		t.Fatal("accepted wrong alias")
+	}
+	wrong = valid
+	wrong.AgentID = source.request.AgentID
+	if check(wrong) {
+		t.Fatal("accepted wrong instance")
+	}
+	finishPeerSession(target)
+	_ = peerRouteSnapshot(t, f.h, p.ProposalID, true)
+	if !check(valid) {
+		t.Fatal("late child event lost original task proof")
+	}
+	if err := f.h.Detach("b"); err != nil {
+		t.Fatal(err)
+	}
+	if check(valid) {
+		t.Fatal("detached lease retained recipient authority")
+	}
+	finishPeerSession(source)
+}
