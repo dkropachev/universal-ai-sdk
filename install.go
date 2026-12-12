@@ -50,7 +50,7 @@ func bindings() map[Provider]binding {
 func platformArtifact(b binding, osName, arch string) (artifact, error) {
 	a, ok := b.Artifacts[osName+"/"+arch]
 	if !ok {
-		return a, fmt.Errorf("native runtime does not support %s/%s for pinned %s", osName, arch, b.Version)
+		return a, typed(ErrUnsupportedFeature, "native runtime does not support this OS/architecture; use Linux amd64/arm64 with a pinned binding")
 	}
 	return a, nil
 }
@@ -165,11 +165,11 @@ func binaryDigest(path string) (string, error) {
 func verifyInstalled(ctx context.Context, path string, b binding, a artifact, env []string) error {
 	data, err := os.ReadFile(filepath.Join(filepath.Dir(path), "receipt.json"))
 	if err != nil {
-		return errors.New("runtime not installed; run InstallRuntime explicitly")
+		return typed(ErrUnavailable, "runtime not installed; run InstallRuntime explicitly")
 	}
 	var receipt installReceipt
 	if json.Unmarshal(data, &receipt) != nil || receipt.Version != b.Version || receipt.ArtifactDigest != a.Digest {
-		return errors.New("runtime receipt does not match pinned binding")
+		return typed(ErrUnavailable, "runtime receipt does not match pinned binding; remove the corrupt provider version directory and run InstallRuntime explicitly")
 	}
 	if err := verifyInstalledFiles(path, a, receipt); err != nil {
 		return err
@@ -180,14 +180,14 @@ func verifyInstalled(ctx context.Context, path string, b binding, a artifact, en
 func verifyInstalledFiles(path string, a artifact, receipt installReceipt) error {
 	digest, err := binaryDigest(path)
 	if err != nil || digest != receipt.BinaryDigest || receipt.ArtifactDigest != a.Digest {
-		return errors.New("installed runtime integrity check failed; remove the corrupt provider version directory and run InstallRuntime explicitly")
+		return typed(ErrUnavailable, "installed runtime integrity check failed; remove the corrupt provider version directory and run InstallRuntime explicitly")
 	}
 	for name, companion := range a.Companions {
 		if name == "." || filepath.Base(name) != name {
-			return errors.New("invalid companion executable name in binding")
+			return typed(ErrUnavailable, "invalid required companion in pinned binding; use a reviewed SDK release and run InstallRuntime explicitly")
 		}
 		if err := verifyInstalledFiles(filepath.Join(filepath.Dir(path), name), companion, receipt.Companions[name]); err != nil {
-			return fmt.Errorf("required companion %s: %w", name, err)
+			return typed(ErrUnavailable, "required runtime companion integrity check failed; remove the corrupt provider version directory and run InstallRuntime explicitly")
 		}
 	}
 	return nil

@@ -92,7 +92,7 @@ func (r *SDKRuntime) environment(p Provider, billing BillingMode) ([]string, err
 	env := mergeEnv(os.Environ(), r.Env)
 	for _, key := range []string{"CODEX_HOME", "CLAUDE_CONFIG_DIR", "ANTIGRAVITY_APP_DATA_DIR"} {
 		if envValue(r.Env, key) != "" {
-			return nil, fmt.Errorf("%s conflicts with private runtime state; set SDKRuntime.Directory", key)
+			return nil, typed(ErrOwnershipConflict, fmt.Sprintf("%s conflicts with private runtime state; set SDKRuntime.Directory", key))
 		}
 	}
 	fixed := []string{"CODEX_HOME=" + filepath.Join(root, "state", "codex"), "CLAUDE_CONFIG_DIR=" + filepath.Join(root, "state", "claude"), "ANTIGRAVITY_APP_DATA_DIR=" + filepath.Join(root, "state", "antigravity"), "DISABLE_AUTOUPDATER=1", "AGY_CLI_DISABLE_AUTO_UPDATE=1"}
@@ -148,11 +148,11 @@ func (r *SDKRuntime) executable(ctx context.Context, p Provider, env []string) (
 func (r *SDKRuntime) Start(ctx context.Context, request Request) (err error) {
 	defer func() { err = nativeFailure(request.Agent.Provider, "start", err) }()
 	if request.AgentID == "" {
-		return errors.New("logical AgentID is required")
+		return typed(ErrUnsupportedFeature, "logical AgentID is required")
 	}
 	output, err := compileOutputSchema(request.Agent.OutputSchema)
 	if err != nil {
-		return err
+		return &Error{Kind: ErrUnsupportedFeature, message: "invalid output schema; provide a locally valid self-contained OutputSchema", cause: ErrInvalidOutputSchema}
 	}
 	if output != nil {
 		request.Agent.OutputSchema = output.document
@@ -469,7 +469,7 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 			args = append(args, "--no-browser")
 		}
 	default:
-		return errors.New("unsupported provider")
+		return typed(ErrUnsupportedFeature, "unsupported provider")
 	}
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Env = env
