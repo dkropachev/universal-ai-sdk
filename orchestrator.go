@@ -58,6 +58,7 @@ type message struct {
 	id          string
 	accepted    time.Time
 	handle      *TaskHandle
+	queued      chan struct{} // Closed after the synchronous acceptance callback returns.
 }
 
 type controller struct {
@@ -305,24 +306,30 @@ func (c *controller) submitOptions(ctx context.Context, prompt string, blocks []
 		return nil, errors.New("prompt cannot be empty")
 	}
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.closed {
+		c.mu.Unlock()
 		return nil, ErrClosed
 	}
 	id := newID()
 	if err := c.team.work.accept(c.work, id, options.Correlation); err != nil {
+		c.mu.Unlock()
 		return nil, err
 	}
 	workCtx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(c.ctx, cancel)
 	h := &TaskHandle{done: make(chan struct{})}
-	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h}
+	m := &message{ctx: workCtx, cancel: cancel, stop: stop, prompt: prompt, content: content, id: id, correlation: options.Correlation, accepted: time.Now().UTC(), handle: h, queued: make(chan struct{})}
 	c.handles = append(c.handles, h)
 	c.queue = append(c.queue, m)
 	select {
 	case c.wake <- struct{}{}:
 	default:
 	}
+	c.mu.Unlock()
+	// Acceptance is already visible to snapshots and shutdown. Keep callbacks
+	// outside SDK locks, and let execution proceed only after publication ends.
+	defer close(m.queued)
+	c.emit(m, Event{Type: "task.queued"})
 	return h, nil
 }
 
@@ -443,10 +450,21 @@ func (c *controller) loop() {
 		c.queue = c.queue[1:]
 		c.running = m
 		c.mu.Unlock()
+		// Cancellation and shutdown must also wait for the acceptance callback:
+		// terminal publication cannot overtake task.queued. No slot is held here.
+		<-m.queued
 		c.execute(m)
 		c.mu.Lock()
 		c.running = nil
 		c.mu.Unlock()
+	}
+}
+
+func (c *controller) emit(m *message, e Event) {
+	e.TaskID, e.AgentID, e.Agent, e.Provider = m.id, c.id, c.name, c.config.Provider
+	e.Correlation = m.correlation
+	if c.team.onEvent != nil {
+		c.team.onEvent(e)
 	}
 }
 
@@ -455,13 +473,8 @@ func (c *controller) execute(m *message) {
 	defer m.cancel()
 	defer m.stop()
 	emit := func(e Event) {
-		e.TaskID, e.AgentID, e.Agent, e.Provider = m.id, c.id, c.name, c.config.Provider
-		e.Correlation = m.correlation
-		if c.team.onEvent != nil {
-			c.team.onEvent(e)
-		}
+		c.emit(m, e)
 	}
-	emit(Event{Type: "task.queued"})
 	var response Response
 	runErr := m.ctx.Err()
 	var cost Spending
