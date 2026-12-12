@@ -460,7 +460,7 @@ func (r *SDKRuntime) Login(ctx context.Context, p Provider, options LoginOptions
 		}
 	case Claude:
 		if options.Mode == LoginHeadless {
-			return errors.New("Claude 2.1.337 has no device-auth login command; run native setup-token on an interactive machine and explicitly provision CLAUDE_CODE_OAUTH_TOKEN, then call Login again")
+			return typed(ErrUnsupportedFeature, "Claude 2.1.337 has no device-auth login command; run native setup-token on an interactive machine and explicitly provision CLAUDE_CODE_OAUTH_TOKEN, then call Login again")
 		}
 		args = []string{"auth", "login", "--claudeai"}
 	case Antigravity:

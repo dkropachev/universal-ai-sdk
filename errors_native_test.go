@@ -103,14 +103,17 @@ func TestNativeAuthenticationAndStartupCategories(t *testing.T) {
 		auth string
 		kind ErrorKind
 	}{{Codex, "expired", ErrAuthenticationRequired}, {Claude, "logged_out", ErrAuthenticationRequired}, {Claude, "expired", ErrUnavailable}} {
-		r := fixtureRuntime(t, tc.p, "FIXTURE_AUTH="+tc.auth)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err := r.Start(ctx, Request{AgentID: "a", Agent: AgentConfig{Provider: tc.p}})
-		cancel()
-		if !errors.Is(err, tc.kind) {
-			t.Fatalf("%s/%s: %v", tc.p, tc.auth, err)
-		}
-		assertSafeErrorTree(t, err)
+		t.Run(string(tc.p)+"/"+tc.auth, func(t *testing.T) {
+			r := fixtureRuntime(t, tc.p, "FIXTURE_AUTH="+tc.auth)
+			cleanupFixtureAgent(t, r, "a")
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err := r.Start(ctx, Request{AgentID: "a", Agent: AgentConfig{Provider: tc.p}})
+			if !errors.Is(err, tc.kind) {
+				t.Fatalf("%s/%s: %v", tc.p, tc.auth, err)
+			}
+			assertSafeErrorTree(t, err)
+		})
 	}
 	r := fixtureRuntime(t, Codex)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -169,5 +172,50 @@ func TestNativeWrappedDeadlineAndQueuedCancellation(t *testing.T) {
 	result, err := h.Wait(setup)
 	if !errors.Is(err, ErrInterrupted) || !errors.Is(err, context.Canceled) || result.Cost.Status != "cancelled" {
 		t.Fatalf("queued outcome: %+v %v", result, err)
+	}
+}
+
+// Register before Start so an unexpected successful initialization is released
+// even when the rejection assertion exits the subtest. Cleanup has its own
+// deadline, independent of an expired/canceled operation context.
+func cleanupFixtureAgent(t *testing.T, r *SDKRuntime, id string) {
+	t.Helper()
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { done <- r.CloseAgent(ctx, id) }()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Error("native fixture cleanup failed", err)
+			}
+		case <-ctx.Done():
+			t.Error("native fixture cleanup did not complete", ctx.Err())
+		}
+	})
+}
+
+func TestClaudeHeadlessLoginRejectionGuidance(t *testing.T) {
+	for _, auth := range []string{"logged_out", "expired"} {
+		t.Run(auth, func(t *testing.T) {
+			r := fixtureRuntime(t, Claude, "FIXTURE_AUTH="+auth)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			err := r.Login(ctx, Claude, LoginOptions{Mode: LoginHeadless})
+			if !errors.Is(err, ErrUnsupportedFeature) {
+				t.Fatalf("headless login: %v", err)
+			}
+			var classified *Error
+			if !errors.As(err, &classified) || classified.Provider != Claude || classified.Operation != "login" {
+				t.Fatal(err)
+			}
+			for _, guidance := range []string{"setup-token", "CLAUDE_CODE_OAUTH_TOKEN", "interactive machine"} {
+				if !strings.Contains(err.Error(), guidance) {
+					t.Fatalf("missing %q guidance: %v", guidance, err)
+				}
+			}
+			assertSafeErrorTree(t, err)
+		})
 	}
 }

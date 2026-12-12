@@ -61,10 +61,10 @@ func TestCachedCapabilityNegotiation(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			req := Request{AgentID: "private-agent", Agent: AgentConfig{Provider: Antigravity, Billing: API, Model: "test"}}
+			cleanupFixtureAgent(t, r, req.AgentID)
 			if err := r.Start(ctx, req); err != nil {
 				t.Fatal(err)
 			}
-			defer r.CloseAgent(context.Background(), req.AgentID)
 			s, err := r.Capabilities(req.AgentID)
 			if err != nil {
 				t.Fatal(err)
@@ -100,12 +100,20 @@ func TestCachedCapabilityNegotiation(t *testing.T) {
 				go func() {
 					defer wg.Done()
 					for j := 0; j < 20; j++ {
+						if ctx.Err() != nil {
+							return
+						}
 						_, _ = r.Capabilities(req.AgentID)
 					}
 				}()
 			}
-			n.capabilityState("lost")
-			wg.Wait()
+			completed := make(chan struct{})
+			go func() { n.capabilityState("lost"); wg.Wait(); close(completed) }()
+			select {
+			case <-completed:
+			case <-ctx.Done():
+				t.Fatal("concurrent capability queries/state update did not complete", ctx.Err())
+			}
 		})
 	}
 }

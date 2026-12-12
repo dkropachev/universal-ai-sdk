@@ -3,6 +3,8 @@ package agents
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"strings"
 	"testing"
 )
 
@@ -33,4 +35,66 @@ func TestCodexFeatureOverridesPreservedWithMCP(t *testing.T) {
 	if e != nil || result.Text != "42" {
 		t.Fatal(result, e)
 	}
+}
+
+func TestNativeOptionDiagnosticsPreserveTrustedReasons(t *testing.T) {
+	const secret = "secret-credential"
+	cases := []struct {
+		name   string
+		config AgentConfig
+		reason string
+		kind   ErrorKind
+	}{
+		{"positive maxTurns", AgentConfig{Provider: Claude, Native: map[string]any{"maxTurns": 0}}, "Native.maxTurns must be a positive integer", ErrUnsupportedFeature},
+		{"maxTurns secret value", AgentConfig{Provider: Claude, Native: map[string]any{"maxTurns": secret}}, "Native.maxTurns must be a positive integer", ErrUnsupportedFeature},
+		{"tools array", AgentConfig{Provider: Claude, Native: map[string]any{"tools": []any{secret, 1}}}, "Native.tools must be a string array", ErrUnsupportedFeature},
+		{"settings array", AgentConfig{Provider: Claude, Native: map[string]any{"settingSources": secret}}, "Native.settingSources must be a string array", ErrUnsupportedFeature},
+		{"plugins marshal failure", AgentConfig{Provider: Claude, Native: map[string]any{"plugins": secretNativeJSON{}}}, "Native.plugins must be a string array", ErrUnsupportedFeature},
+		{"effort range", AgentConfig{Provider: Claude, Native: map[string]any{"effort": secret}}, "Native.effort must be low, medium, high, xhigh or max", ErrUnsupportedFeature},
+		{"thread object", AgentConfig{Provider: Codex, Native: map[string]any{"thread": secret}}, "Native.thread must be an object", ErrUnsupportedFeature},
+		{"config object", AgentConfig{Provider: Codex, Native: map[string]any{"thread": map[string]any{"config": secret}}}, "Native.thread.config must be an object", ErrUnsupportedFeature},
+		{"reviewed switch boolean", AgentConfig{Provider: Codex, Native: map[string]any{"thread": map[string]any{"config": map[string]any{"features.shell_tool": secret}}}}, "Native.thread.config.features.shell_tool must be boolean", ErrUnsupportedFeature},
+		{"arbitrary config key", AgentConfig{Provider: Codex, Native: map[string]any{"thread": map[string]any{"config": map[string]any{secret: secret}}}}, "unsupported Native.thread.config option", ErrUnsupportedFeature},
+		{"arbitrary option key", AgentConfig{Provider: Claude, Native: map[string]any{secret: secret}}, "unsupported Native option", ErrUnsupportedFeature},
+		{"arbitrary thread key", AgentConfig{Provider: Codex, Native: map[string]any{"thread": map[string]any{secret: secret}}}, "unsupported or conflicting Native.thread option", ErrUnsupportedFeature},
+		{"agent nonempty", AgentConfig{Provider: Antigravity, Native: map[string]any{"agent": 0}}, "Native.agent must be a nonempty string", ErrUnsupportedFeature},
+		{"schema conflict", AgentConfig{Provider: Codex, OutputSchema: map[string]any{"type": "object"}, Native: map[string]any{"turn": map[string]any{"outputSchema": secret}}}, "OutputSchema conflicts with Native.turn.outputSchema", ErrOwnershipConflict},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Invalid options reject before environment setup. Exercise both the local
+			// validator and the public Start boundary that performs a second safe wrap.
+			for _, check := range []func() error{
+				func() error { return validateNativeOptions(tc.config) },
+				func() error {
+					return (&SDKRuntime{}).Start(context.Background(), Request{AgentID: "a", Agent: tc.config})
+				},
+			} {
+				err := check()
+				if !errors.Is(err, tc.kind) || !strings.Contains(err.Error(), tc.reason) {
+					t.Fatalf("diagnostic: %v, want %v / %s", err, tc.kind, tc.reason)
+				}
+				var sdkErr *Error
+				if !errors.As(err, &sdkErr) || sdkErr.Provider != tc.config.Provider {
+					t.Fatalf("missing safe context: %v", err)
+				}
+				assertSafeErrorTree(t, err)
+			}
+		})
+	}
+	for _, config := range []AgentConfig{
+		{Provider: Claude, Native: map[string]any{"maxTurns": 1, "tools": []string{"Read"}, "settingSources": []string{"project"}, "plugins": []string{}, "effort": "high"}},
+		{Provider: Codex, Native: map[string]any{"thread": map[string]any{"config": map[string]any{"features.shell_tool": false}}, "turn": map[string]any{"effort": "low"}}},
+		{Provider: Antigravity, Native: map[string]any{"agent": "reviewed"}},
+	} {
+		if err := validateNativeOptions(config); err != nil {
+			t.Fatal("valid options rejected", err)
+		}
+	}
+}
+
+type secretNativeJSON struct{}
+
+func (secretNativeJSON) MarshalJSON() ([]byte, error) {
+	return nil, errors.New("secret-credential arbitrary marshal failure")
 }
