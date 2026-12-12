@@ -180,7 +180,11 @@ type Options struct {
 	// SpendingLimits optionally reserves caller forecasts before model work.
 	// Nil preserves unlimited admission and existing accounting behavior.
 	SpendingLimits *SpendingLimits
-	// OnEvent can run concurrently. Keep it quick and concurrency-safe.
+	// OnEvent runs outside SDK locks and can run concurrently. task.queued is
+	// delivered synchronously during submission after acceptance; its callback
+	// finishes before that task can start or finish. Optional native streaming
+	// events use asynchronous delivery. Keep callbacks quick and concurrency-safe;
+	// do not synchronously wait for or close the same agent from a callback.
 	OnEvent func(Event)
 }
 
